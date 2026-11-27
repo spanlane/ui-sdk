@@ -19,7 +19,7 @@ Pure-Rust, host-neutral, `#![no_std]` + `alloc` headless UI kernel, composable i
 - `serde`: Enables `serde::Serialize` / `serde::Deserialize` derives across public state and protocol types.
 - `foundation`: Core shared behaviors (`foundation-overlay`, `foundation-date-time`, `roving_focus`, `typeahead`, `keyboard`, `compose`, `form`, `state`, `shared`).
 - `agent`: Host-neutral `AgentRegistry`, target resolution, policy gating, and batch execution protocol.
-- Granular kebab-case primitive features (e.g., `button`, `collapsible`, `progress`, `scroll-area`) and bundles (`disclosure`, `inputs`, `display`, `full`).
+- Granular kebab-case primitive features across 46 headless primitives (e.g., `accordion`, `alert-dialog`, `button`, `calendar`, `checkbox`, `collapsible`, `combobox`, `command`, `context-menu`, `date-field`, `date-picker`, `dialog`, `dropdown-menu`, `field`, `hover-card`, `menu`, `menubar`, `navigation-menu`, `pagination`, `pin-input`, `popover`, `progress`, `radio-group`, `rating-group`, `scroll-area`, `select`, `slider`, `switch`, `tabs`, `toast`, `toggle`, `toolbar`, `tooltip`) and 7 disjoint category bundles (`disclosure`, `inputs`, `display`, `navigation`, `overlays`, `menus`, `date-time`, plus `full`).
 
 ## License
 
