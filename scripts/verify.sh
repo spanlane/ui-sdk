@@ -78,13 +78,15 @@ if [[ "$skip_checks" == false ]]; then
     cargo check --all-features --lib
     # 4. WASM32 host-neutrality check
     cargo check --all-features --target wasm32-unknown-unknown --lib
-    # 5. Individual subsystem & Wave 1A/1B/1C/1D primitive feature isolation checks (no_std)
+    # 5. Individual subsystem & complete 47-module primitive feature isolation checks (no_std)
     for feat in \
         agent \
         foundation \
         foundation-overlay \
         foundation-date-time \
         accessible-icon \
+        accordion \
+        alert-dialog \
         aspect-ratio \
         avatar \
         button \
@@ -93,14 +95,18 @@ if [[ "$skip_checks" == false ]]; then
         collapsible \
         combobox \
         command \
+        context-menu \
         date-field \
         date-picker \
         date-range-field \
         date-range-picker \
         dialog \
+        dropdown-menu \
         field \
         hover-card \
         label \
+        menu \
+        menubar \
         meter \
         navigation-menu \
         pagination \
@@ -108,6 +114,7 @@ if [[ "$skip_checks" == false ]]; then
         popover \
         progress \
         radio-group \
+        range-calendar \
         rating-group \
         scroll-area \
         select \
@@ -115,9 +122,12 @@ if [[ "$skip_checks" == false ]]; then
         slider \
         switch \
         tabs \
+        time-field \
+        time-range-field \
         toast \
         toggle \
         toggle-group \
+        toolbar \
         tooltip \
         visually-hidden
     do

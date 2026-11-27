@@ -31,8 +31,11 @@ foundation = ["foundation-overlay", "foundation-date-time"]
 foundation-overlay = []
 foundation-date-time = []
 
-# Category bundles (Phase 1 Wave 1A + Phase 2 Wave 1B/1C + Phase 3 Wave 1D)
-disclosure = ["collapsible"]
+# Category bundles (Complete 47-module M1 topology)
+disclosure = [
+    "accordion",
+    "collapsible",
+]
 inputs = [
     "button",
     "checkbox",
@@ -63,13 +66,21 @@ display = [
 navigation = [
     "navigation-menu",
     "tabs",
+    "toolbar",
 ]
 overlays = [
+    "alert-dialog",
     "dialog",
     "hover-card",
     "popover",
     "toast",
     "tooltip",
+]
+menus = [
+    "context-menu",
+    "dropdown-menu",
+    "menu",
+    "menubar",
 ]
 date-time = [
     "calendar",
@@ -77,6 +88,9 @@ date-time = [
     "date-picker",
     "date-range-field",
     "date-range-picker",
+    "range-calendar",
+    "time-field",
+    "time-range-field",
 ]
 
 # Wave 1A individual kebab-case primitive features (with explicit transitive deps)
@@ -123,6 +137,20 @@ date-range-field = ["foundation", "foundation-date-time"]
 date-range-picker = ["foundation", "foundation-date-time", "date-picker"]
 select = ["foundation", "foundation-overlay"]
 
+# Wave 2 individual kebab-case primitive features (Dependent Primitives)
+accordion = ["foundation", "collapsible"]
+alert-dialog = ["foundation", "foundation-overlay", "dialog"]
+range-calendar = ["foundation", "foundation-date-time", "calendar"]
+time-field = ["foundation", "foundation-date-time", "date-field"]
+time-range-field = ["foundation", "foundation-date-time", "date-range-field"]
+toolbar = ["foundation", "separator", "toggle-group"]
+
+# Wave 3 individual kebab-case primitive features (Menu Family)
+menu = ["foundation", "foundation-overlay", "checkbox"]
+dropdown-menu = ["menu"]
+context-menu = ["menu"]
+menubar = ["menu"]
+
 full = [
     "foundation",
     "agent",
@@ -131,6 +159,7 @@ full = [
     "display",
     "navigation",
     "overlays",
+    "menus",
     "date-time",
 ]
 
