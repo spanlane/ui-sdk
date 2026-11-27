@@ -354,6 +354,7 @@ pub struct FloatingLayer {
     sticky: StickyStrategy,
     hide_when_detached: bool,
     namespace: Cow<'static, str>,
+    css_prefix: Cow<'static, str>,
 }
 
 impl Default for FloatingLayer {
@@ -377,6 +378,7 @@ impl FloatingLayer {
             sticky: StickyStrategy::Partial,
             hide_when_detached: false,
             namespace: Cow::Borrowed(GeometryVars::DEFAULT_NAMESPACE),
+            css_prefix: Cow::Borrowed(GeometryVars::DEFAULT_CSS_PREFIX),
         }
     }
 
@@ -433,6 +435,15 @@ impl FloatingLayer {
     pub fn with_namespace(mut self, namespace: impl Into<Cow<'static, str>>) -> Self {
         self.namespace = namespace.into();
         self
+    }
+
+    pub fn with_css_prefix(mut self, css_prefix: impl Into<Cow<'static, str>>) -> Self {
+        self.css_prefix = css_prefix.into();
+        self
+    }
+
+    pub fn css_prefix(&self) -> &str {
+        &self.css_prefix
     }
 
     pub const fn side(&self) -> PlacementSide {
@@ -624,7 +635,8 @@ impl FloatingLayer {
             anchor.height(),
             content.width(),
             content.height(),
-        );
+        )
+        .with_css_prefix(self.css_prefix.clone());
 
         let reference_hidden =
             self.hide_when_detached && reference_is_hidden_in_boundary(anchor, boundary);
@@ -641,6 +653,7 @@ impl FloatingLayer {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeometryVars {
     namespace: Cow<'static, str>,
+    css_prefix: Cow<'static, str>,
     x: f32,
     y: f32,
     transform_origin_x: f32,
@@ -655,6 +668,7 @@ pub struct GeometryVars {
 
 impl GeometryVars {
     pub const DEFAULT_NAMESPACE: &'static str = "overlay";
+    pub const DEFAULT_CSS_PREFIX: &'static str = "ui";
     const VAR_FLOATING_X: &'static str = "floating-x";
     const VAR_FLOATING_Y: &'static str = "floating-y";
     const VAR_TRANSFORM_ORIGIN_X: &'static str = "transform-origin-x";
@@ -682,6 +696,7 @@ impl GeometryVars {
     ) -> Self {
         Self {
             namespace: namespace.into(),
+            css_prefix: Cow::Borrowed(Self::DEFAULT_CSS_PREFIX),
             x,
             y,
             transform_origin_x,
@@ -693,6 +708,15 @@ impl GeometryVars {
             content_width,
             content_height,
         }
+    }
+
+    pub fn with_css_prefix(mut self, css_prefix: impl Into<Cow<'static, str>>) -> Self {
+        self.css_prefix = css_prefix.into();
+        self
+    }
+
+    pub fn css_prefix(&self) -> &str {
+        &self.css_prefix
     }
 
     pub fn namespace(&self) -> &str {
@@ -740,11 +764,15 @@ impl GeometryVars {
     }
 
     pub fn variable_name(namespace: &str, suffix: &str) -> String {
-        format!("--ui-{namespace}-{suffix}")
+        Self::variable_name_with_prefix(Self::DEFAULT_CSS_PREFIX, namespace, suffix)
+    }
+
+    pub fn variable_name_with_prefix(prefix: &str, namespace: &str, suffix: &str) -> String {
+        format!("--{prefix}-{namespace}-{suffix}")
     }
 
     pub fn namespace_variable_name(&self, suffix: &str) -> String {
-        Self::variable_name(self.namespace(), suffix)
+        Self::variable_name_with_prefix(self.css_prefix(), self.namespace(), suffix)
     }
 
     pub fn css_get(&self, name: &str) -> Option<String> {
