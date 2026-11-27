@@ -31,15 +31,18 @@ foundation = ["foundation-overlay", "foundation-date-time"]
 foundation-overlay = []
 foundation-date-time = []
 
-# Category bundles (Phase 1 / Wave 1A + Phase 2 / Wave 1B & 1C; subsequent waves expand additively)
+# Category bundles (Phase 1 Wave 1A + Phase 2 Wave 1B/1C + Phase 3 Wave 1D)
 disclosure = ["collapsible"]
 inputs = [
     "button",
     "checkbox",
+    "combobox",
+    "command",
     "field",
     "pin-input",
     "radio-group",
     "rating-group",
+    "select",
     "slider",
     "switch",
     "toggle",
@@ -67,6 +70,13 @@ overlays = [
     "popover",
     "toast",
     "tooltip",
+]
+date-time = [
+    "calendar",
+    "date-field",
+    "date-picker",
+    "date-range-field",
+    "date-range-picker",
 ]
 
 # Wave 1A individual kebab-case primitive features (with explicit transitive deps)
@@ -103,6 +113,16 @@ tabs = ["foundation"]
 toast = ["foundation", "foundation-overlay"]
 tooltip = ["foundation", "foundation-overlay"]
 
+# Wave 1D individual kebab-case primitive features (Search, List & Date-Time)
+calendar = ["foundation", "foundation-date-time"]
+combobox = ["foundation", "foundation-overlay"]
+command = ["foundation"]
+date-field = ["foundation", "foundation-date-time"]
+date-picker = ["foundation", "foundation-date-time"]
+date-range-field = ["foundation", "foundation-date-time"]
+date-range-picker = ["foundation", "foundation-date-time", "date-picker"]
+select = ["foundation", "foundation-overlay"]
+
 full = [
     "foundation",
     "agent",
@@ -111,6 +131,7 @@ full = [
     "display",
     "navigation",
     "overlays",
+    "date-time",
 ]
 
 [dependencies]
