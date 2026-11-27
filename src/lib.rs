@@ -12,5 +12,13 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+#[cfg(feature = "agent")]
+pub mod agent;
+#[cfg(any(
+    feature = "foundation",
+    feature = "foundation-overlay",
+    feature = "foundation-date-time"
+))]
+pub mod foundation;
 pub mod kernel;
 pub mod math;
