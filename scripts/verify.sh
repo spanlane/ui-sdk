@@ -63,9 +63,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Brand-leak hygiene check: ui-sdk/src must remain strictly brand-neutral.
-if grep -rnE --include='*.rs' '(monoxus|--radix-|--bits-)' "$REPO_ROOT/src" >/dev/null 2>&1; then
+if grep -rniE --include='*.rs' '(monoxus|radix|bits-ui|--bits-|data[-_]bits|\bbits_)' "$REPO_ROOT/src" >/dev/null 2>&1; then
     echo "ERROR: brand-specific string found in ui-sdk/src:" >&2
-    grep -rnE --include='*.rs' '(monoxus|--radix-|--bits-)' "$REPO_ROOT/src" >&2
+    grep -rniE --include='*.rs' '(monoxus|radix|bits-ui|--bits-|data[-_]bits|\bbits_)' "$REPO_ROOT/src" >&2
     exit 1
 fi
 
@@ -78,10 +78,12 @@ if [[ "$skip_checks" == false ]]; then
     cargo check --all-features --lib
     # 4. WASM32 host-neutrality check
     cargo check --all-features --target wasm32-unknown-unknown --lib
-    # 5. Individual Wave 1A primitive feature isolation checks (no_std)
+    # 5. Individual subsystem & Wave 1A primitive feature isolation checks (no_std)
     for feat in \
         agent \
         foundation \
+        foundation-overlay \
+        foundation-date-time \
         accessible-icon \
         aspect-ratio \
         avatar \
@@ -96,6 +98,8 @@ if [[ "$skip_checks" == false ]]; then
     do
         cargo check --no-default-features --features "$feat" --lib
     done
+    # 6. crates.io tarball list check
+    cargo package --list --allow-dirty >/dev/null
 fi
 
 # 6. Unit & integration tests (both no_std+alloc core and all-features)

@@ -11,7 +11,7 @@ fn progress(value: Option<f64>, max: f64) -> Progress {
 }
 
 #[test]
-fn defaults_are_radix_indeterminate() {
+fn defaults_are_indeterminate() {
     let progress = progress(None, 100.0);
     let root = progress.root(None, false);
     assert_eq!(progress.state(), ProgressState::Indeterminate);

@@ -1,7 +1,7 @@
 use alloc::format;
 use alloc::string::{String, ToString};
 
-/// Canonical screen-reader-only inline CSS clipping style matching Radix UI and Bits UI.
+/// Canonical screen-reader-only inline CSS clipping style.
 pub const VISUALLY_HIDDEN_STYLE: &str = "position: absolute; border: 0; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; word-wrap: normal;";
 
 /// Merges the canonical visually-hidden style with optional consumer inline CSS.

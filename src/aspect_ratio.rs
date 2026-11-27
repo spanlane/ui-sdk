@@ -41,7 +41,6 @@ impl AspectRatio {
                 self.padding_bottom_percent()
             ),
             root_style: ASPECT_RATIO_ROOT_STYLE.to_string(),
-            data_radix_aspect_ratio_wrapper: "",
             data_aspect_ratio_wrapper: "",
             data_aspect_ratio_root: "",
         }
@@ -62,7 +61,6 @@ pub fn normalize_aspect_ratio(ratio: f64) -> f64 {
 pub struct AspectRatioAttributes {
     pub wrapper_style: String,
     pub root_style: String,
-    pub data_radix_aspect_ratio_wrapper: &'static str,
     pub data_aspect_ratio_wrapper: &'static str,
     pub data_aspect_ratio_root: &'static str,
 }
@@ -116,7 +114,6 @@ mod tests {
             attributes.root_style,
             "position: absolute; top: 0; right: 0; bottom: 0; left: 0;"
         );
-        assert_eq!(attributes.data_radix_aspect_ratio_wrapper, "");
         assert_eq!(attributes.data_aspect_ratio_wrapper, "");
         assert_eq!(attributes.data_aspect_ratio_root, "");
     }

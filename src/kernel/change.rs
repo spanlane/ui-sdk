@@ -135,9 +135,9 @@ impl ChangeContext {
     }
 }
 
-/// Cancelable event wrapper with shared interior flag for synchronous callbacks.
+/// Cancelable event wrapper with shared interior cancellation flag across clones.
 #[derive(Clone, Debug)]
-pub struct PreventableEvent<T> {
+pub struct PreventableEvent<T = ()> {
     payload: T,
     default_prevented: Rc<Cell<bool>>,
 }
@@ -161,6 +161,18 @@ impl<T> PreventableEvent<T> {
         self.payload
     }
 
+    /// Alias for [`Self::payload`] preserving `foundation::shared` ergonomics.
+    #[inline]
+    pub fn detail(&self) -> &T {
+        &self.payload
+    }
+
+    /// Alias for [`Self::into_payload`] preserving `foundation::shared` ergonomics.
+    #[inline]
+    pub fn into_detail(self) -> T {
+        self.payload
+    }
+
     #[inline]
     pub fn prevent_default(&self) {
         self.default_prevented.set(true);
@@ -172,12 +184,28 @@ impl<T> PreventableEvent<T> {
     }
 }
 
+impl PreventableEvent<()> {
+    /// Creates an empty non-prevented event with unit payload `()`.
+    #[inline]
+    pub fn empty() -> Self {
+        Self::new(())
+    }
+}
+
+impl<T: Default> Default for PreventableEvent<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
 impl<T: PartialEq> PartialEq for PreventableEvent<T> {
     fn eq(&self, other: &Self) -> bool {
         self.payload == other.payload
             && self.default_prevented.get() == other.default_prevented.get()
     }
 }
+
+impl<T: Eq> Eq for PreventableEvent<T> {}
 
 /// Pure output of Phase 1 (`Propose`): proposed next state payload, deferred
 /// side effects to execute after commit, and transition metadata.

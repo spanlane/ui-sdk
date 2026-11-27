@@ -295,7 +295,7 @@ fn test_corner_visibility_conditions() {
     assert!(!has_corner(ScrollAreaType::Auto, false, true));
     assert!(!has_corner(ScrollAreaType::Auto, false, false));
 
-    // Scroll mode never renders corner (Radix UI spec)
+    // Scroll mode never renders corner.
     assert!(!has_corner(ScrollAreaType::Scroll, true, true));
 
     assert!(has_corner(ScrollAreaType::Always, true, true));

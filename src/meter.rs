@@ -85,7 +85,7 @@ mod tests {
     use crate::foundation::compose::{Slottable, project_attrs_as_child};
 
     #[test]
-    fn defaults_match_bits_meter_contract() {
+    fn defaults_match_meter_contract() {
         let attrs = Meter::new().attributes();
         assert_eq!(attrs.role, "meter");
         assert_eq!(attrs.aria_valuemin, 0.0);

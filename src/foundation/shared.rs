@@ -1,76 +1,15 @@
 use alloc::{
     borrow::Cow,
-    rc::Rc,
     string::{String, ToString},
     vec,
     vec::Vec,
 };
-use core::{cell::Cell, iter};
+use core::iter;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-/// Unified preventable callback event carrying shared interior cancellation state across clones.
-#[derive(Clone, Debug)]
-pub struct PreventableEvent<T = ()> {
-    prevented: Rc<Cell<bool>>,
-    detail: T,
-}
-
-impl<T> PreventableEvent<T> {
-    /// Creates a new non-prevented event carrying `detail`.
-    pub fn new(detail: T) -> Self {
-        Self {
-            prevented: Rc::new(Cell::new(false)),
-            detail,
-        }
-    }
-
-    /// Cancels the primitive's default action (shared across all clones of this event).
-    #[inline]
-    pub fn prevent_default(&self) {
-        self.prevented.set(true);
-    }
-
-    /// Returns `true` if `prevent_default` was called on this event or any clone of it.
-    #[inline]
-    pub fn is_default_prevented(&self) -> bool {
-        self.prevented.get()
-    }
-
-    /// Returns a shared reference to the event payload.
-    #[inline]
-    pub fn detail(&self) -> &T {
-        &self.detail
-    }
-
-    /// Consumes the event and returns its payload.
-    #[inline]
-    pub fn into_detail(self) -> T {
-        self.detail
-    }
-}
-
-impl PreventableEvent<()> {
-    /// Creates an empty non-prevented event with unit payload `()`.
-    pub fn empty() -> Self {
-        Self::new(())
-    }
-}
-
-impl<T: Default> Default for PreventableEvent<T> {
-    fn default() -> Self {
-        Self::new(T::default())
-    }
-}
-
-impl<T: PartialEq> PartialEq for PreventableEvent<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.is_default_prevented() == other.is_default_prevented() && self.detail == other.detail
-    }
-}
-
-impl<T: Eq> Eq for PreventableEvent<T> {}
+pub use crate::kernel::change::PreventableEvent;
 
 pub type EscapeKeyDownEvent = PreventableEvent<()>;
 pub type OpenAutoFocusEvent = PreventableEvent<()>;
