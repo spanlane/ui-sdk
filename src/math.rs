@@ -330,6 +330,38 @@ pub fn powi_f32(base: f32, exp: i32) -> f32 {
     }
 }
 
+/// Computes `sqrt(x^2 + y^2)` without undue overflow or underflow.
+#[inline]
+pub fn hypot_f64(x: f64, y: f64) -> f64 {
+    #[cfg(feature = "std")]
+    {
+        x.hypot(y)
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        hypot_f64_pure(x, y)
+    }
+}
+
+#[cfg(any(not(feature = "std"), test))]
+fn hypot_f64_pure(x: f64, y: f64) -> f64 {
+    let ax = x.abs();
+    let ay = y.abs();
+    // IEEE 754: hypot(Inf, NaN) == Inf.
+    if ax.is_infinite() || ay.is_infinite() {
+        return f64::INFINITY;
+    }
+    if ax.is_nan() || ay.is_nan() {
+        return f64::NAN;
+    }
+    let (hi, lo) = if ax >= ay { (ax, ay) } else { (ay, ax) };
+    if hi == 0.0 {
+        return 0.0;
+    }
+    let r = lo / hi;
+    hi * sqrt_f64_pure(1.0 + r * r)
+}
+
 /// Rounds `value` to the nearest multiple of `step` offset from `min`, guarding
 /// against non-finite inputs and subnormal/tiny scientific-notation steps (e.g.
 /// `1e-309`) whose decimal scaling factor `10^decimals` would overflow to `Inf`.
@@ -345,9 +377,14 @@ pub fn round_value_to_step_f64(value: f64, step: f64, min: f64) -> f64 {
     if !nearest.is_finite() {
         return value;
     }
-    // Cap decimal cleanup scale to 12 places so tiny steps like 1e-309 never
-    // trigger `10f64.powi(309) -> Inf` and `Inf / Inf -> NaN`.
-    let decimals = decimal_places_capped(step, 12);
+    // Bypass decimal scaling when `step < 1e-12` so tiny/subnormal steps (e.g.
+    // `3e-309`) are never collapsed to `0.0` by a capped 12-place rounding factor.
+    if step < 1e-12 {
+        return normalize_negative_zero(nearest);
+    }
+    // Preserve precision of both `step` and `min` (e.g. `step = 0.1`, `min = 0.25`
+    // -> `round_value_to_step_f64(0.35, 0.1, 0.25) == 0.35`), capped to 12 places.
+    let decimals = decimal_places_capped(step, 12).max(decimal_places_capped(min.abs(), 12));
     if decimals == 0 {
         return normalize_negative_zero(nearest);
     }
@@ -457,12 +494,31 @@ mod tests {
     fn round_value_to_step_handles_scientific_and_subnormal_steps_without_nan() {
         // Normal decimal step cleans up IEEE-754 noise (0.1 + 0.2 = 0.30000000000000004).
         assert_eq!(round_value_to_step_f64(0.30000000000000004, 0.1, 0.0), 0.3);
+        // Preserves finer precision from `min` offset (0.25 + 0.1 = 0.35).
+        assert_eq!(round_value_to_step_f64(0.35, 0.1, 0.25), 0.35);
+        assert_eq!(round_value_to_step_f64(-0.15, 0.1, -0.25), -0.15);
         // Tiny scientific step (1e-8) rounds cleanly.
         let tiny = round_value_to_step_f64(3.4e-8, 1e-8, 0.0);
         assert!((tiny - 3e-8).abs() < 1e-15);
-        // Subnormal/extreme step (1e-309) must NOT overflow 10^309 into Inf/Inf = NaN.
+        // Subnormal/extreme step (1e-309) must NOT collapse to 0.0 or overflow to NaN.
         let extreme = round_value_to_step_f64(3e-309, 1e-309, 0.0);
         assert!(extreme.is_finite());
         assert!(!extreme.is_nan());
+        assert!(extreme > 0.0);
+    }
+
+    #[test]
+    fn pure_hypot_f64_accuracy_and_overflow_guards() {
+        assert!((hypot_f64_pure(3.0, 4.0) - 5.0).abs() < 1e-15);
+        assert!((hypot_f64_pure(-3.0, 4.0) - 5.0).abs() < 1e-15);
+        assert_eq!(hypot_f64_pure(0.0, 0.0), 0.0);
+        assert_eq!(hypot_f64_pure(f64::INFINITY, f64::NAN), f64::INFINITY);
+        assert_eq!(hypot_f64_pure(f64::NAN, f64::NEG_INFINITY), f64::INFINITY);
+        assert!(hypot_f64_pure(f64::NAN, 1.0).is_nan());
+        // Must not overflow on large values where x*x would be Inf.
+        let large = hypot_f64_pure(3e200, 4e200);
+        assert!((large - 5e200).abs() / 5e200 < 1e-15);
+        // Public wrapper agrees.
+        assert!((hypot_f64(3.0, 4.0) - 5.0).abs() < 1e-15);
     }
 }

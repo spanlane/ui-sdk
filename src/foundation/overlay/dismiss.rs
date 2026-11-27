@@ -11,6 +11,63 @@ pub enum DismissEvent {
     FocusOutside,
 }
 
+/// 4-way overlay dismissal and propagation policy for Escape and outside-interaction handling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum DismissBehavior {
+    /// Dismiss this layer and consume the event (`dismiss=true, bubbles=false`).
+    #[default]
+    Close,
+    /// Defer to parent layers while also dismissing this layer (`dismiss=true, bubbles=true`).
+    DeferOtherwiseClose,
+    /// Defer to parent layers without dismissing this layer (`dismiss=false, bubbles=true`).
+    DeferOtherwiseIgnore,
+    /// Ignore the event and block propagation to parent layers (`dismiss=false, bubbles=false`).
+    Ignore,
+}
+
+impl DismissBehavior {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Close => "close",
+            Self::DeferOtherwiseClose => "defer-otherwise-close",
+            Self::DeferOtherwiseIgnore => "defer-otherwise-ignore",
+            Self::Ignore => "ignore",
+        }
+    }
+
+    #[inline]
+    pub const fn dismisses(self) -> bool {
+        matches!(self, Self::Close | Self::DeferOtherwiseClose)
+    }
+
+    #[inline]
+    pub const fn bubbles(self) -> bool {
+        matches!(self, Self::DeferOtherwiseClose | Self::DeferOtherwiseIgnore)
+    }
+
+    #[inline]
+    pub const fn defers(self) -> bool {
+        self.bubbles()
+    }
+
+    #[inline]
+    pub const fn from_flags(dismiss: bool, bubbles: bool) -> Self {
+        match (dismiss, bubbles) {
+            (true, false) => Self::Close,
+            (true, true) => Self::DeferOtherwiseClose,
+            (false, true) => Self::DeferOtherwiseIgnore,
+            (false, false) => Self::Ignore,
+        }
+    }
+
+    #[inline]
+    pub const fn to_flags(self) -> (bool, bool) {
+        (self.dismisses(), self.bubbles())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DismissLayer<T> {
     id: T,

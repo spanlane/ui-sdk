@@ -703,3 +703,90 @@ fn grace_corridor_creation() {
 
     assert!(is_point_in_polygon(Point2D::new(150.0, 155.0), &corridor));
 }
+
+#[test]
+fn coordinator_spec_preserving_registration_rename_merge_and_escape_epochs() {
+    use alloc::string::String;
+
+    use super::coordinator::{OverlayCoordinator, OverlayLayerSpec, OutsidePressPolicy};
+    use super::dismiss::DismissBehavior;
+    use crate::kernel::ChangeSource;
+
+    let mut coord = OverlayCoordinator::new();
+    let parent_spec = OverlayLayerSpec::new("dialog")
+        .with_modal(true)
+        .with_outside_press_policy(OutsidePressPolicy::Intentional);
+    let s1 = coord.open_or_promote(parent_spec.clone());
+    assert_eq!(coord.ensure_registered("dialog"), s1);
+    assert_eq!(coord.spec("dialog"), Some(&parent_spec));
+
+    let child_spec = OverlayLayerSpec::new("popover")
+        .with_parent(Some("dialog"))
+        .with_escape_behavior(DismissBehavior::DeferOtherwiseIgnore)
+        .with_outside_press_behavior(DismissBehavior::DeferOtherwiseIgnore);
+    coord.open_or_promote(child_spec);
+
+    // DeferOtherwiseIgnore walks ancestor without dismissing child.
+    let esc = coord.handle_escape();
+    assert_eq!(esc.dismissed_layers(), &[String::from("dialog")]);
+    assert!(esc.consumed);
+
+    // promote_or_open preserves existing spec.
+    coord.promote_or_open("dialog");
+    assert_eq!(coord.spec("dialog"), Some(&parent_spec));
+    assert!(coord.is_topmost("dialog"));
+
+    // rename_layer merges branches when target already exists.
+    assert!(coord.register_branch("popover", "popover-branch"));
+    assert!(coord.rename_layer("popover", "dialog"));
+    assert!(coord.contains_in_tree("dialog", "popover-branch"));
+
+    // Path-aware containment + Sloppy double-fire suppression.
+    let mut sloppy = OverlayCoordinator::new();
+    sloppy.open_or_promote(OverlayLayerSpec::new("menu"));
+    assert!(sloppy.register_branch("menu", "menu-trigger"));
+    assert!(sloppy.contains_path_in_tree(
+        "menu",
+        &[String::from("leaf-span"), String::from("menu-trigger")]
+    ));
+    let pd = sloppy.handle_pointer_down_path(&[String::from("outside-btn")]);
+    assert_eq!(pd.dismissed_layers(), &[String::from("menu")]);
+    let clk = sloppy.handle_outside_click_path(&[String::from("outside-btn")], ChangeSource::Mouse);
+    assert!(clk.is_empty());
+    assert!(clk.suppressed);
+
+    // Synchronous Escape epoch lifecycle.
+    assert!(!coord.is_escape_consumed());
+    let e1 = coord.begin_escape_event();
+    assert_eq!(coord.mark_escape_consumed(), e1);
+    assert!(coord.is_escape_consumed());
+    let e2 = coord.begin_escape_event();
+    assert_ne!(e1, e2);
+    assert!(!coord.is_escape_consumed());
+    assert!(!coord.reset_escape_consumed_if_epoch(e1));
+    assert_eq!(coord.mark_escape_consumed(), e2);
+    assert!(coord.reset_escape_consumed_if_epoch(e2));
+    assert!(!coord.is_escape_consumed());
+
+    // DismissBehavior round-trip.
+    for (b, s, d, bub) in [
+        (DismissBehavior::Close, "close", true, false),
+        (
+            DismissBehavior::DeferOtherwiseClose,
+            "defer-otherwise-close",
+            true,
+            true,
+        ),
+        (
+            DismissBehavior::DeferOtherwiseIgnore,
+            "defer-otherwise-ignore",
+            false,
+            true,
+        ),
+        (DismissBehavior::Ignore, "ignore", false, false),
+    ] {
+        assert_eq!(b.as_str(), s);
+        assert_eq!(b.to_flags(), (d, bub));
+        assert_eq!(DismissBehavior::from_flags(d, bub), b);
+    }
+}

@@ -1,5 +1,7 @@
 use alloc::string::String;
 
+use crate::foundation::shared::{data_disabled_attr, data_invalid_attr, data_required_attr};
+
 /// CSS selector matching interactive controls that should not have their text selection
 /// or native activation suppressed when nested inside a `<label>`.
 pub const LABEL_INTERACTIVE_TARGET_SELECTOR: &str = "button, input, select, textarea";
@@ -33,6 +35,9 @@ impl Label {
             id: self.id.clone(),
             r#for: self.html_for.clone(),
             data_label_root: "",
+            data_invalid: None,
+            data_disabled: None,
+            data_required: None,
         }
     }
 }
@@ -44,6 +49,26 @@ pub struct LabelAttributes {
     pub id: Option<String>,
     pub r#for: Option<String>,
     pub data_label_root: &'static str,
+    pub data_invalid: Option<&'static str>,
+    pub data_disabled: Option<&'static str>,
+    pub data_required: Option<&'static str>,
+}
+
+impl LabelAttributes {
+    pub fn with_invalid(mut self, invalid: bool) -> Self {
+        self.data_invalid = data_invalid_attr(invalid);
+        self
+    }
+
+    pub fn with_disabled(mut self, disabled: bool) -> Self {
+        self.data_disabled = data_disabled_attr(disabled);
+        self
+    }
+
+    pub fn with_required(mut self, required: bool) -> Self {
+        self.data_required = data_required_attr(required);
+        self
+    }
 }
 
 #[cfg(test)]
@@ -89,5 +114,27 @@ mod tests {
             LABEL_INTERACTIVE_TARGET_SELECTOR,
             "button, input, select, textarea"
         );
+    }
+
+    #[test]
+    fn label_struct_literal_and_state_builders() {
+        let attrs = Label::new()
+            .with_id("field-lbl")
+            .with_html_for("field-ctrl")
+            .attributes()
+            .with_invalid(true)
+            .with_disabled(false)
+            .with_required(true);
+        assert_eq!(attrs.data_invalid, Some(""));
+        assert_eq!(attrs.data_disabled, None);
+        assert_eq!(attrs.data_required, Some(""));
+
+        let cleared = attrs
+            .with_invalid(false)
+            .with_disabled(true)
+            .with_required(false);
+        assert_eq!(cleared.data_invalid, None);
+        assert_eq!(cleared.data_disabled, Some(""));
+        assert_eq!(cleared.data_required, None);
     }
 }

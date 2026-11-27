@@ -31,19 +31,42 @@ foundation = ["foundation-overlay", "foundation-date-time"]
 foundation-overlay = []
 foundation-date-time = []
 
-# Category bundles (Phase 1 / Wave 1A populated; subsequent waves expand additively)
+# Category bundles (Phase 1 / Wave 1A + Phase 2 / Wave 1B & 1C; subsequent waves expand additively)
 disclosure = ["collapsible"]
-inputs = ["button"]
+inputs = [
+    "button",
+    "checkbox",
+    "field",
+    "pin-input",
+    "radio-group",
+    "rating-group",
+    "slider",
+    "switch",
+    "toggle",
+    "toggle-group",
+]
 display = [
     "accessible-icon",
     "aspect-ratio",
     "avatar",
     "label",
     "meter",
+    "pagination",
     "progress",
     "scroll-area",
     "separator",
     "visually-hidden",
+]
+navigation = [
+    "navigation-menu",
+    "tabs",
+]
+overlays = [
+    "dialog",
+    "hover-card",
+    "popover",
+    "toast",
+    "tooltip",
 ]
 
 # Wave 1A individual kebab-case primitive features (with explicit transitive deps)
@@ -59,12 +82,35 @@ scroll-area = ["foundation"]
 separator = ["foundation"]
 visually-hidden = ["foundation"]
 
+# Wave 1B individual kebab-case primitive features
+checkbox = ["foundation"]
+field = ["foundation"]
+pagination = ["foundation"]
+pin-input = ["foundation"]
+radio-group = ["foundation"]
+rating-group = ["foundation"]
+slider = ["foundation"]
+switch = ["foundation"]
+toggle = ["foundation", "button"]
+toggle-group = ["foundation"]
+
+# Wave 1C individual kebab-case primitive features
+dialog = ["foundation", "foundation-overlay"]
+hover-card = ["foundation", "foundation-overlay"]
+navigation-menu = ["foundation", "foundation-overlay"]
+popover = ["foundation", "foundation-overlay"]
+tabs = ["foundation"]
+toast = ["foundation", "foundation-overlay"]
+tooltip = ["foundation", "foundation-overlay"]
+
 full = [
     "foundation",
     "agent",
     "disclosure",
     "inputs",
     "display",
+    "navigation",
+    "overlays",
 ]
 
 [dependencies]

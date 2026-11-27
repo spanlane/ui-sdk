@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::kernel::ChangeSource;
 
+use super::dismiss::DismissBehavior;
+
 /// Monotonic session identifier assigned whenever an overlay layer opens or is explicitly promoted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -56,6 +58,10 @@ pub struct PressGestureState {
     /// `true` when the single next trailing outside pointer `click` must be absorbed because
     /// the press originated inside the layer (e.g. text-selection drag ending outside).
     pub suppress_next_outside_click: bool,
+    /// `true` when the most recent outside `pointerdown` already evaluated a `Sloppy`
+    /// dismissal for this layer, preventing double-fire on the trailing `click` if the
+    /// consumer called `prevent_default()` during `pointerdown`.
+    pub handled_pointer_down_outside: bool,
 }
 
 /// Declarative specification for an overlay layer managed by [`OverlayCoordinator`].
@@ -136,6 +142,32 @@ impl OverlayLayerSpec {
         self.disable_pointer_dismissal = disabled;
         self
     }
+
+    pub fn with_escape_behavior(mut self, behavior: DismissBehavior) -> Self {
+        self.dismiss_on_escape = behavior.dismisses();
+        self.bubbles_escape = behavior.bubbles();
+        self
+    }
+
+    #[inline]
+    pub const fn escape_behavior(&self) -> DismissBehavior {
+        DismissBehavior::from_flags(self.dismiss_on_escape, self.bubbles_escape)
+    }
+
+    pub fn with_outside_press_behavior(mut self, behavior: DismissBehavior) -> Self {
+        self.dismiss_on_outside_press = behavior.dismisses();
+        self.bubbles_outside_press = behavior.bubbles();
+        self
+    }
+
+    #[inline]
+    pub const fn outside_press_behavior(&self) -> DismissBehavior {
+        if self.disable_pointer_dismissal {
+            DismissBehavior::Ignore
+        } else {
+            DismissBehavior::from_flags(self.dismiss_on_outside_press, self.bubbles_outside_press)
+        }
+    }
 }
 
 /// Result of evaluating an Escape, `pointerdown`, or outside `click` event against
@@ -186,6 +218,8 @@ struct ManagedOverlayLayer {
 pub struct OverlayCoordinator {
     next_open_order: u64,
     next_session_id: u64,
+    escape_epoch: u64,
+    consumed_escape_epoch: Option<u64>,
     layers: Vec<ManagedOverlayLayer>,
 }
 
@@ -200,7 +234,51 @@ impl OverlayCoordinator {
         Self {
             next_open_order: 1,
             next_session_id: 1,
+            escape_epoch: 1,
+            consumed_escape_epoch: None,
             layers: Vec::new(),
+        }
+    }
+
+    /// Advances the synchronous Escape event epoch and clears any prior epoch's consumption flag.
+    pub fn begin_escape_event(&mut self) -> u64 {
+        self.escape_epoch = self.escape_epoch.wrapping_add(1).max(1);
+        self.consumed_escape_epoch = None;
+        self.escape_epoch
+    }
+
+    #[inline]
+    pub const fn current_escape_epoch(&self) -> u64 {
+        self.escape_epoch
+    }
+
+    /// Marks the current Escape event epoch as consumed, returning that epoch.
+    pub fn mark_escape_consumed(&mut self) -> u64 {
+        self.consumed_escape_epoch = Some(self.escape_epoch);
+        self.escape_epoch
+    }
+
+    /// Returns `true` when the current Escape event epoch has already been consumed.
+    #[inline]
+    pub const fn is_escape_consumed(&self) -> bool {
+        match self.consumed_escape_epoch {
+            Some(epoch) => epoch == self.escape_epoch,
+            None => false,
+        }
+    }
+
+    /// Unconditionally clears Escape consumption for the current epoch.
+    pub fn reset_escape_consumed(&mut self) {
+        self.consumed_escape_epoch = None;
+    }
+
+    /// Clears Escape consumption only if the active consumed epoch still matches `epoch`.
+    pub fn reset_escape_consumed_if_epoch(&mut self, epoch: u64) -> bool {
+        if self.consumed_escape_epoch == Some(epoch) {
+            self.consumed_escape_epoch = None;
+            true
+        } else {
+            false
         }
     }
 
@@ -273,6 +351,54 @@ impl OverlayCoordinator {
         session_id
     }
 
+    /// Ensures `layer_id` is registered without disturbing `open_order` or overwriting an
+    /// existing layer's [`OverlayLayerSpec`].
+    pub fn ensure_registered(&mut self, layer_id: &str) -> OpenSessionId {
+        if layer_id.is_empty() {
+            return OpenSessionId(0);
+        }
+
+        if let Some(existing) = self.layers.iter().find(|l| l.spec.id == layer_id) {
+            return existing.session_id;
+        }
+
+        let open_order = self.alloc_order();
+        let session_id = self.alloc_session();
+        self.layers.push(ManagedOverlayLayer {
+            spec: OverlayLayerSpec::new(layer_id),
+            open_order,
+            session_id,
+            branches: Vec::new(),
+            press_gesture: PressGestureState::default(),
+        });
+
+        session_id
+    }
+
+    /// Promotes an existing layer to the top of the stack while preserving its existing
+    /// [`OverlayLayerSpec`] and registered branches, or opens a default spec if absent.
+    pub fn promote_or_open(&mut self, layer_id: &str) -> OpenSessionId {
+        if layer_id.is_empty() {
+            return OpenSessionId(0);
+        }
+
+        if let Some(pos) = self.layers.iter().position(|l| l.spec.id == layer_id) {
+            let existing = self.layers.remove(pos);
+            let open_order = self.alloc_order();
+            let session_id = self.alloc_session();
+            self.layers.push(ManagedOverlayLayer {
+                spec: existing.spec,
+                open_order,
+                session_id,
+                branches: existing.branches,
+                press_gesture: PressGestureState::default(),
+            });
+            return session_id;
+        }
+
+        self.open_or_promote(OverlayLayerSpec::new(layer_id))
+    }
+
     /// Closes and removes `layer_id` from the active stack.
     pub fn close_layer(&mut self, layer_id: &str) -> bool {
         let before = self.layers.len();
@@ -300,7 +426,14 @@ impl OverlayCoordinator {
         };
 
         if self.layers.iter().any(|l| l.spec.id == new_id) {
-            self.layers.remove(old_pos);
+            let removed = self.layers.remove(old_pos);
+            if let Some(target) = self.layers.iter_mut().find(|l| l.spec.id == new_id) {
+                for branch in removed.branches {
+                    if branch != new_id && !target.branches.iter().any(|b| b == &branch) {
+                        target.branches.push(branch);
+                    }
+                }
+            }
         } else {
             self.layers[old_pos].spec.id = new_id.clone();
         }
@@ -446,6 +579,14 @@ impl OverlayCoordinator {
         })
     }
 
+    /// Returns `true` when any ID in `path_ids` matches `layer_id`, one of its branches, or
+    /// any active descendant layer (or branch) in its subtree.
+    pub fn contains_path_in_tree(&self, layer_id: &str, path_ids: &[String]) -> bool {
+        path_ids
+            .iter()
+            .any(|id| self.contains_in_tree(layer_id, id.as_str()))
+    }
+
     /// Evaluates a synchronous Escape keydown against the topmost layer (and optionally
     /// bubbling parent layers when `bubbles_escape` is enabled).
     pub fn handle_escape(&mut self) -> OverlayDismissOutcome {
@@ -467,7 +608,7 @@ impl OverlayCoordinator {
             if layer.spec.dismiss_on_escape {
                 dismissed_layers.push(layer.spec.id.clone());
                 consumed = true;
-            } else if layer.spec.modal {
+            } else if layer.spec.modal && !layer.spec.bubbles_escape {
                 consumed = true;
                 break;
             }
@@ -489,6 +630,23 @@ impl OverlayCoordinator {
     /// Records a `pointerdown` target across active layers and evaluates `Sloppy`
     /// outside-press dismissals for the topmost layer (and bubbling ancestors).
     pub fn handle_pointer_down(&mut self, target: Option<&str>) -> OverlayDismissOutcome {
+        self.handle_pointer_down_impl(|coord, layer_id| {
+            target.is_some_and(|t| coord.contains_in_tree(layer_id, t))
+        })
+    }
+
+    /// Records a `pointerdown` DOM composed path (`path_ids`) across active layers and
+    /// evaluates `Sloppy` outside-press dismissals for the topmost layer (and bubbling ancestors).
+    pub fn handle_pointer_down_path(&mut self, path_ids: &[String]) -> OverlayDismissOutcome {
+        self.handle_pointer_down_impl(|coord, layer_id| {
+            coord.contains_path_in_tree(layer_id, path_ids)
+        })
+    }
+
+    fn handle_pointer_down_impl(
+        &mut self,
+        is_inside_fn: impl Fn(&Self, &str) -> bool,
+    ) -> OverlayDismissOutcome {
         if self.layers.is_empty() {
             return OverlayDismissOutcome::default();
         }
@@ -497,13 +655,14 @@ impl OverlayCoordinator {
         let containment: Vec<bool> = self
             .layers
             .iter()
-            .map(|layer| target.is_some_and(|t| self.contains_in_tree(&layer.spec.id, t)))
+            .map(|layer| is_inside_fn(self, &layer.spec.id))
             .collect();
 
         for (layer, &is_inside) in self.layers.iter_mut().zip(containment.iter()) {
             layer.press_gesture.saw_press_while_open = true;
             layer.press_gesture.press_started_inside = is_inside;
             layer.press_gesture.suppress_next_outside_click = is_inside;
+            layer.press_gesture.handled_pointer_down_outside = false;
         }
 
         let top_idx = self.layers.len() - 1;
@@ -512,15 +671,7 @@ impl OverlayCoordinator {
         }
 
         let top = &self.layers[top_idx];
-        if top.spec.disable_pointer_dismissal || !top.spec.dismiss_on_outside_press {
-            return OverlayDismissOutcome {
-                dismissed_layers: Vec::new(),
-                consumed: top.spec.modal,
-                suppressed: false,
-            };
-        }
-
-        if top.spec.outside_press_policy != OutsidePressPolicy::Sloppy {
+        if top.spec.disable_pointer_dismissal {
             return OverlayDismissOutcome {
                 dismissed_layers: Vec::new(),
                 consumed: top.spec.modal,
@@ -529,6 +680,7 @@ impl OverlayCoordinator {
         }
 
         let mut dismissed_layers = Vec::new();
+        let mut consumed = false;
         let mut current_id = Some(top.spec.id.clone());
         let mut remaining = self.layers.len();
 
@@ -536,17 +688,25 @@ impl OverlayCoordinator {
             let Some(layer) = self.layers.iter().find(|l| l.spec.id == id) else {
                 break;
             };
-            let is_inside = target.is_some_and(|t| self.contains_in_tree(&layer.spec.id, t));
-            if is_inside {
+            if is_inside_fn(self, &layer.spec.id) {
                 break;
             }
-            if layer.spec.disable_pointer_dismissal
-                || !layer.spec.dismiss_on_outside_press
-                || layer.spec.outside_press_policy != OutsidePressPolicy::Sloppy
-            {
+            if layer.spec.disable_pointer_dismissal {
+                if layer.spec.modal {
+                    consumed = true;
+                }
                 break;
             }
-            dismissed_layers.push(layer.spec.id.clone());
+            if layer.spec.dismiss_on_outside_press {
+                if layer.spec.outside_press_policy == OutsidePressPolicy::Sloppy {
+                    dismissed_layers.push(layer.spec.id.clone());
+                    consumed = true;
+                } else if layer.spec.modal {
+                    consumed = true;
+                }
+            } else if layer.spec.modal && !layer.spec.bubbles_outside_press {
+                consumed = true;
+            }
             if !layer.spec.bubbles_outside_press || remaining == 0 {
                 break;
             }
@@ -554,8 +714,25 @@ impl OverlayCoordinator {
             current_id = layer.spec.parent_id.clone();
         }
 
+        if !dismissed_layers.is_empty() {
+            for layer in &mut self.layers {
+                if dismissed_layers.iter().any(|id| id == &layer.spec.id) {
+                    layer.press_gesture.handled_pointer_down_outside = true;
+                }
+            }
+            // If topmost was a Sloppy layer or an ancestor was dismissed via DeferOtherwiseIgnore
+            // on pointerdown, mark topmost so a trailing pointer click does not double-fire.
+            if self.layers[top_idx].spec.outside_press_policy == OutsidePressPolicy::Sloppy
+                || !self.layers[top_idx].spec.dismiss_on_outside_press
+            {
+                self.layers[top_idx]
+                    .press_gesture
+                    .handled_pointer_down_outside = true;
+            }
+        }
+
         OverlayDismissOutcome {
-            consumed: !dismissed_layers.is_empty(),
+            consumed,
             dismissed_layers,
             suppressed: false,
         }
@@ -567,11 +744,36 @@ impl OverlayCoordinator {
     ///   [`OpenSessionId`] began (`saw_press_while_open == false`) are ignored (`suppressed = true`).
     /// - A single trailing outside pointer click after an inside-started press
     ///   (`press_started_inside` -> `suppress_next_outside_click`) is absorbed once and cleared.
+    /// - Trailing pointer clicks after an outside `Sloppy` `pointerdown` that already handled
+    ///   dismissal (`handled_pointer_down_outside == true`) are absorbed to prevent double-fire.
     /// - Press-less virtual/keyboard clicks (`ChangeSource::Keyboard` / `ChangeSource::Virtual`)
     ///   bypass the `saw_press_while_open` requirement and dismiss immediately.
     pub fn handle_outside_click(
         &mut self,
         target: Option<&str>,
+        source: ChangeSource,
+    ) -> OverlayDismissOutcome {
+        self.handle_outside_click_impl(
+            |coord, layer_id| target.is_some_and(|t| coord.contains_in_tree(layer_id, t)),
+            source,
+        )
+    }
+
+    /// Evaluates an outside `click` event using a DOM composed path (`path_ids`).
+    pub fn handle_outside_click_path(
+        &mut self,
+        path_ids: &[String],
+        source: ChangeSource,
+    ) -> OverlayDismissOutcome {
+        self.handle_outside_click_impl(
+            |coord, layer_id| coord.contains_path_in_tree(layer_id, path_ids),
+            source,
+        )
+    }
+
+    fn handle_outside_click_impl(
+        &mut self,
+        is_inside_fn: impl Fn(&Self, &str) -> bool,
         source: ChangeSource,
     ) -> OverlayDismissOutcome {
         if self.layers.is_empty() {
@@ -581,12 +783,12 @@ impl OverlayCoordinator {
         let top_idx = self.layers.len() - 1;
         let top_id = self.layers[top_idx].spec.id.clone();
 
-        let is_inside_top = target.is_some_and(|t| self.contains_in_tree(&top_id, t));
+        let is_inside_top = is_inside_fn(self, &top_id);
         if is_inside_top {
             let containment: Vec<bool> = self
                 .layers
                 .iter()
-                .map(|layer| target.is_some_and(|t| self.contains_in_tree(&layer.spec.id, t)))
+                .map(|layer| is_inside_fn(self, &layer.spec.id))
                 .collect();
             for (layer, &inside) in self.layers.iter_mut().zip(containment.iter()) {
                 if inside {
@@ -603,7 +805,7 @@ impl OverlayCoordinator {
 
         let gesture = self.layers[top_idx].press_gesture;
         if is_pointer {
-            if gesture.suppress_next_outside_click {
+            if gesture.handled_pointer_down_outside || gesture.suppress_next_outside_click {
                 self.layers[top_idx].press_gesture = PressGestureState::default();
                 return OverlayDismissOutcome {
                     dismissed_layers: Vec::new(),
@@ -623,7 +825,7 @@ impl OverlayCoordinator {
         self.layers[top_idx].press_gesture = PressGestureState::default();
 
         let top = &self.layers[top_idx];
-        if top.spec.disable_pointer_dismissal || !top.spec.dismiss_on_outside_press {
+        if top.spec.disable_pointer_dismissal {
             return OverlayDismissOutcome {
                 dismissed_layers: Vec::new(),
                 consumed: top.spec.modal,
@@ -632,6 +834,7 @@ impl OverlayCoordinator {
         }
 
         let mut dismissed_layers = Vec::new();
+        let mut consumed = false;
         let mut current_id = Some(top_id);
         let mut remaining = self.layers.len();
 
@@ -639,14 +842,21 @@ impl OverlayCoordinator {
             let Some(layer) = self.layers.iter().find(|l| l.spec.id == id) else {
                 break;
             };
-            let is_inside = target.is_some_and(|t| self.contains_in_tree(&layer.spec.id, t));
-            if is_inside {
+            if is_inside_fn(self, &layer.spec.id) {
                 break;
             }
-            if layer.spec.disable_pointer_dismissal || !layer.spec.dismiss_on_outside_press {
+            if layer.spec.disable_pointer_dismissal {
+                if layer.spec.modal {
+                    consumed = true;
+                }
                 break;
             }
-            dismissed_layers.push(layer.spec.id.to_owned());
+            if layer.spec.dismiss_on_outside_press {
+                dismissed_layers.push(layer.spec.id.to_owned());
+                consumed = true;
+            } else if layer.spec.modal && !layer.spec.bubbles_outside_press {
+                consumed = true;
+            }
             if !layer.spec.bubbles_outside_press || remaining == 0 {
                 break;
             }
@@ -655,7 +865,7 @@ impl OverlayCoordinator {
         }
 
         OverlayDismissOutcome {
-            consumed: !dismissed_layers.is_empty(),
+            consumed,
             dismissed_layers,
             suppressed: false,
         }

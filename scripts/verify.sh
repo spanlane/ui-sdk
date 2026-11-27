@@ -78,7 +78,7 @@ if [[ "$skip_checks" == false ]]; then
     cargo check --all-features --lib
     # 4. WASM32 host-neutrality check
     cargo check --all-features --target wasm32-unknown-unknown --lib
-    # 5. Individual subsystem & Wave 1A primitive feature isolation checks (no_std)
+    # 5. Individual subsystem & Wave 1A/1B/1C primitive feature isolation checks (no_std)
     for feat in \
         agent \
         foundation \
@@ -88,12 +88,29 @@ if [[ "$skip_checks" == false ]]; then
         aspect-ratio \
         avatar \
         button \
+        checkbox \
         collapsible \
+        dialog \
+        field \
+        hover-card \
         label \
         meter \
+        navigation-menu \
+        pagination \
+        pin-input \
+        popover \
         progress \
+        radio-group \
+        rating-group \
         scroll-area \
         separator \
+        slider \
+        switch \
+        tabs \
+        toast \
+        toggle \
+        toggle-group \
+        tooltip \
         visually-hidden
     do
         cargo check --no-default-features --features "$feat" --lib
