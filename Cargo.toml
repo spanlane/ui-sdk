@@ -1,0 +1,77 @@
+[package]
+name = "ui-sdk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Pure-Rust, host-neutral, #![no_std] + alloc headless UI kernel, composable interaction behaviors, WAI-ARIA attribute models, and agent-operability protocol."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/techton7/ui-sdk"
+documentation = "https://docs.rs/ui-sdk"
+readme = "README.md"
+keywords = ["ui", "headless", "aria", "accessibility", "state-machine"]
+categories = ["gui", "accessibility", "web-programming", "no-std"]
+exclude = [
+    "scripts/**",
+    "artifacts/**",
+    ".github/**",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["std", "foundation", "serde"]
+std = []
+serde = ["dep:serde"]
+
+# Core subsystems
+agent = []
+foundation = ["foundation-overlay", "foundation-date-time"]
+foundation-overlay = []
+foundation-date-time = []
+
+# Category bundles (Phase 1 / Wave 1A populated; subsequent waves expand additively)
+disclosure = ["collapsible"]
+inputs = ["button"]
+display = [
+    "accessible-icon",
+    "aspect-ratio",
+    "avatar",
+    "label",
+    "meter",
+    "progress",
+    "scroll-area",
+    "separator",
+    "visually-hidden",
+]
+
+# Wave 1A individual kebab-case primitive features (with explicit transitive deps)
+accessible-icon = ["foundation"]
+aspect-ratio = ["foundation"]
+avatar = ["foundation"]
+button = ["foundation"]
+collapsible = ["foundation"]
+label = ["foundation"]
+meter = ["foundation"]
+progress = ["foundation"]
+scroll-area = ["foundation"]
+separator = ["foundation"]
+visually-hidden = ["foundation"]
+
+full = [
+    "foundation",
+    "agent",
+    "disclosure",
+    "inputs",
+    "display",
+]
+
+[dependencies]
+serde = { version = "1.0", default-features = false, features = ["alloc", "derive"], optional = true }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
