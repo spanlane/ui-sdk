@@ -7,18 +7,23 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
+
 use crate::kernel::ChangeContext;
 
 use super::batch::{BatchStep, SnapshotDiff};
 use super::policy::{
-    AgentError, ApprovalDecision, ApprovalFingerprint, ApprovalRequest, MAX_APPROVAL_ATTEMPTS,
-    PolicyGate, StepOutcome, TurnState, action_change_reason,
+    AbortResult, AgentError, ApprovalDecision, ApprovalFingerprint, ApprovalRequest,
+    DispatchCompletion, MAX_APPROVAL_ATTEMPTS, PolicyGate, StepOutcome, TurnState,
+    action_change_reason,
 };
-use super::resolver::{ResolveError, TargetQuery, TargetResolver};
+use super::resolver::{ResolveError, SearchFilter, SearchPage, TargetQuery, TargetResolver};
 use super::types::{
     ActionCall, ActionDescriptor, ActionDispatch, AgentMetadata, AgentRef, ComponentEntry,
     ComponentId, ComponentSnapshot, OffPageEntry, SnapshotValue,
 };
+use super::wire::{AgentReply, AgentRequest};
 
 /// Maximum number of retired agent references retained for remount reuse.
 pub const MAX_RETIRED_REFS: usize = 500;
@@ -42,6 +47,16 @@ struct PendingApprovalAction {
 struct ActiveDispatch {
     target_id: ComponentId,
     secret: bool,
+}
+
+/// Integrated agent-facing snapshot of visible components, optional off-page
+/// history, and current [`TurnState`].
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct RegistrySnapshot {
+    pub components: Vec<ComponentEntry>,
+    pub off_page: Vec<OffPageEntry>,
+    pub turn_state: TurnState,
 }
 
 /// Pure-data, `Send + Sync` registry for agent-operable UI components.
@@ -311,6 +326,36 @@ impl AgentRegistry {
             .collect()
     }
 
+    /// Returns an integrated redacted snapshot including visible components,
+    /// bounded `off_page` history, and current [`TurnState`].
+    pub fn snapshot_full(&self) -> RegistrySnapshot {
+        self.snapshot_with_off_page(true)
+    }
+
+    /// Returns an integrated redacted snapshot of visible components and current
+    /// [`TurnState`], optionally including bounded `off_page` history.
+    pub fn snapshot_with_off_page(&self, include_off_page: bool) -> RegistrySnapshot {
+        RegistrySnapshot {
+            components: self.snapshot(),
+            off_page: if include_off_page {
+                self.off_page.iter().cloned().collect()
+            } else {
+                Vec::new()
+            },
+            turn_state: self.turn_state.clone(),
+        }
+    }
+
+    /// Agent-facing multi-match component search serialized with active turns.
+    ///
+    /// Returns [`AgentError::TurnInProgress`] while another turn is executing or
+    /// awaiting human approval, excludes `hidden` entries, and redacts `secret`
+    /// entries.
+    pub fn search(&self, filter: &SearchFilter) -> Result<SearchPage, AgentError> {
+        self.ensure_turn_idle()?;
+        Ok(TargetResolver::search(&self.entries, filter))
+    }
+
     /// Resolves `query` against visible entries without modifying turn state.
     pub fn resolve_target(&self, query: &TargetQuery) -> Result<ComponentId, ResolveError> {
         TargetResolver::resolve(&self.entries, query)
@@ -561,6 +606,74 @@ impl AgentRegistry {
         Ok(StepOutcome::Dispatch { turn_id, dispatch })
     }
 
+    /// Aborts an active executing or approval-gated turn matching `turn_id`,
+    /// clearing pending state and restoring [`TurnState::Idle`].
+    ///
+    /// - Returns [`AgentError::NotExecuting`] when the registry is [`TurnState::Idle`].
+    /// - Returns [`AgentError::InvalidTurnId`] when `turn_id` does not match the active turn.
+    pub fn abort_turn(
+        &mut self,
+        turn_id: u64,
+        reason: impl Into<String>,
+    ) -> Result<AbortResult, AgentError> {
+        match &self.turn_state {
+            TurnState::Idle => Err(AgentError::NotExecuting),
+            TurnState::Executing {
+                turn_id: active_turn_id,
+            } => {
+                if *active_turn_id != turn_id {
+                    return Err(AgentError::InvalidTurnId);
+                }
+                let target_id = self.active_dispatch.take().map(|info| info.target_id);
+                self.pending_approval = None;
+                self.turn_state = TurnState::Idle;
+                Ok(AbortResult {
+                    turn_id,
+                    approval_id: None,
+                    target_id,
+                    reason: reason.into(),
+                })
+            }
+            TurnState::AwaitingApproval {
+                turn_id: active_turn_id,
+                approval_id,
+                request,
+                ..
+            } => {
+                if *active_turn_id != turn_id {
+                    return Err(AgentError::InvalidTurnId);
+                }
+                let approval_id = *approval_id;
+                let fallback_target = request.target_id;
+                let target_id = self
+                    .pending_approval
+                    .take()
+                    .map(|pending| pending.target_id)
+                    .or(Some(fallback_target));
+                self.active_dispatch = None;
+                self.turn_state = TurnState::Idle;
+                Ok(AbortResult {
+                    turn_id,
+                    approval_id: Some(approval_id),
+                    target_id,
+                    reason: reason.into(),
+                })
+            }
+        }
+    }
+
+    /// Convenience helper for host unmount or timeout cleanup that aborts whichever
+    /// turn is currently active, returning `None` when already [`TurnState::Idle`].
+    pub fn abort_active_turn(&mut self, reason: impl Into<String>) -> Option<AbortResult> {
+        let active_turn_id = match self.turn_state {
+            TurnState::Idle => return None,
+            TurnState::Executing { turn_id } | TurnState::AwaitingApproval { turn_id, .. } => {
+                turn_id
+            }
+        };
+        self.abort_turn(active_turn_id, reason).ok()
+    }
+
     /// Completes an executing dispatch after the host UI settles.
     ///
     /// Computes a redacted [`SnapshotDiff`], synchronizes the live entry snapshot if
@@ -572,6 +685,25 @@ impl AgentRegistry {
         pre_snapshot: &ComponentSnapshot,
         post_snapshot: &ComponentSnapshot,
         expected_field: Option<(String, SnapshotValue)>,
+    ) -> Result<StepOutcome, AgentError> {
+        let mut completion = DispatchCompletion::new(pre_snapshot.clone(), post_snapshot.clone());
+        completion.expected_field = expected_field;
+        self.complete_dispatch_with(turn_id, completion)
+    }
+
+    /// Completes an executing dispatch using a structured [`DispatchCompletion`].
+    ///
+    /// Synchronizes `post_snapshot` onto the live entry (if still registered),
+    /// computes a redacted [`SnapshotDiff`], restores [`TurnState::Idle`], and
+    /// settles with precedence:
+    /// 1. `host_error` -> [`StepOutcome::HostError`]
+    /// 2. `canceled` -> [`StepOutcome::Canceled`]
+    /// 3. `expected_field` -> [`StepOutcome::Applied`] or [`StepOutcome::Refused`]
+    ///    (or [`AgentError::SecretExpectBlocked`] on `secret` targets)
+    pub fn complete_dispatch_with(
+        &mut self,
+        turn_id: u64,
+        completion: DispatchCompletion,
     ) -> Result<StepOutcome, AgentError> {
         match self.turn_state {
             TurnState::Executing {
@@ -588,7 +720,7 @@ impl AgentRegistry {
         let is_secret = match active.as_ref() {
             Some(info) => {
                 if let Some(entry) = self.entries.get_mut(&info.target_id) {
-                    entry.snapshot = post_snapshot.clone();
+                    entry.snapshot = completion.post_snapshot.clone();
                     entry.meta.secret || info.secret
                 } else {
                     info.secret
@@ -597,14 +729,30 @@ impl AgentRegistry {
             None => false,
         };
 
-        let diff = SnapshotDiff::compute(pre_snapshot, post_snapshot, is_secret);
+        let diff = SnapshotDiff::compute(
+            &completion.pre_snapshot,
+            &completion.post_snapshot,
+            is_secret,
+        );
         self.turn_state = TurnState::Idle;
 
-        if let Some((expected_key, expected_value)) = expected_field {
+        if let Some(message) = completion.host_error {
+            return Ok(StepOutcome::HostError {
+                turn_id,
+                message,
+                diff,
+            });
+        }
+
+        if completion.canceled {
+            return Ok(StepOutcome::Canceled { turn_id, diff });
+        }
+
+        if let Some((expected_key, expected_value)) = completion.expected_field {
             if is_secret {
                 return Err(AgentError::SecretExpectBlocked);
             }
-            let actual_value = post_snapshot.fields.get(&expected_key).cloned();
+            let actual_value = completion.post_snapshot.fields.get(&expected_key).cloned();
             if actual_value.as_ref() == Some(&expected_value) {
                 Ok(StepOutcome::Applied { turn_id, diff })
             } else {
@@ -618,6 +766,48 @@ impl AgentRegistry {
             }
         } else {
             Ok(StepOutcome::Applied { turn_id, diff })
+        }
+    }
+
+    /// Pure, non-blocking dispatcher for host-neutral wire [`AgentRequest`] envelopes.
+    pub fn handle_request(&mut self, request: AgentRequest) -> AgentReply {
+        match request {
+            AgentRequest::Snapshot { include_off_page } => {
+                AgentReply::Snapshot(self.snapshot_with_off_page(include_off_page))
+            }
+            AgentRequest::Search(filter) => match self.search(&filter) {
+                Ok(page) => AgentReply::Search(page),
+                Err(err) => AgentReply::Error(err),
+            },
+            AgentRequest::Query { target } => match self.query(&target) {
+                Ok(entry) => AgentReply::Component(entry),
+                Err(err) => AgentReply::Error(err),
+            },
+            AgentRequest::Expect {
+                target,
+                field,
+                expected,
+            } => match self.evaluate_expect(&target, &field, &expected) {
+                Ok(outcome) => AgentReply::Step(outcome),
+                Err(err) => AgentReply::Error(err),
+            },
+            AgentRequest::Act { target, call } => match self.plan_action(&target, call) {
+                Ok(outcome) => AgentReply::Step(outcome),
+                Err(err) => AgentReply::Error(err),
+            },
+            AgentRequest::ResumeApproval {
+                approval_id,
+                decision,
+            } => match self.resume_approval(approval_id, decision) {
+                Ok(outcome) => AgentReply::Step(outcome),
+                Err(err) => AgentReply::Error(err),
+            },
+            AgentRequest::AbortTurn { turn_id, reason } => {
+                match self.abort_turn(turn_id, reason.unwrap_or_default()) {
+                    Ok(result) => AgentReply::Aborted(result),
+                    Err(err) => AgentReply::Error(err),
+                }
+            }
         }
     }
 
@@ -675,6 +865,17 @@ const _: fn() = || {
     assert_send_sync::<ApprovalFingerprint>();
     assert_send_sync::<TurnState>();
     assert_send_sync::<super::batch::BatchRunner>();
+    assert_send_sync::<AbortResult>();
+    assert_send_sync::<DispatchCompletion>();
+    assert_send_sync::<SearchFilter>();
+    assert_send_sync::<SearchPage>();
+    assert_send_sync::<RegistrySnapshot>();
+    assert_send_sync::<super::surface::AgentBoundaryScope>();
+    assert_send_sync::<super::surface::AgentHints>();
+    assert_send_sync::<super::surface::AgentSurface>();
+    assert_send_sync::<AgentRequest>();
+    assert_send_sync::<AgentReply>();
+    assert_send_sync::<super::wire::AgentToolDescriptor>();
 };
 
 #[cfg(test)]
@@ -1341,5 +1542,654 @@ mod tests {
             runner.next_step(&mut reg),
             Err(AgentError::SecretExpectBlocked)
         );
+    }
+
+    #[test]
+    fn abort_turn_recovers_executing_awaiting_approval_idle_invalid_id_and_unmounted_target() {
+        let mut reg = AgentRegistry::new();
+        let switch_id = reg.register(
+            AgentMetadata::new("switch", "Auto renew"),
+            ComponentSnapshot::new().with_field("checked", SnapshotValue::Bool(false)),
+            toggle_actions(),
+        );
+        let confirm_id = reg.register(
+            AgentMetadata::new("button", "Purge cache").with_confirm("Purge cache?"),
+            ComponentSnapshot::new(),
+            press_actions(),
+        );
+
+        // Idle -> NotExecuting, abort_active_turn -> None.
+        assert_eq!(reg.abort_turn(1, "idle"), Err(AgentError::NotExecuting));
+        assert_eq!(reg.abort_active_turn("idle"), None);
+
+        // Executing -> invalid turn_id rejected without mutating state; matching turn_id aborts.
+        let exec_turn = match reg
+            .plan_action(&TargetQuery::parse("Auto renew"), ActionCall::new("toggle"))
+            .unwrap()
+        {
+            StepOutcome::Dispatch { turn_id, .. } => turn_id,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(
+            reg.abort_turn(exec_turn + 99, "wrong"),
+            Err(AgentError::InvalidTurnId)
+        );
+        assert_eq!(
+            *reg.turn_state(),
+            TurnState::Executing { turn_id: exec_turn }
+        );
+
+        let aborted = reg.abort_turn(exec_turn, "host timeout").unwrap();
+        assert_eq!(
+            aborted,
+            AbortResult {
+                turn_id: exec_turn,
+                approval_id: None,
+                target_id: Some(switch_id),
+                reason: String::from("host timeout"),
+            }
+        );
+        assert_eq!(*reg.turn_state(), TurnState::Idle);
+        assert_eq!(
+            reg.complete_dispatch(
+                exec_turn,
+                &ComponentSnapshot::new(),
+                &ComponentSnapshot::new(),
+                None,
+            ),
+            Err(AgentError::NotExecuting)
+        );
+
+        // AwaitingApproval -> abort_turn clears pending approval and restores Idle.
+        let approval_id = match reg
+            .plan_action(&TargetQuery::parse("Purge cache"), ActionCall::new("press"))
+            .unwrap()
+        {
+            StepOutcome::NeedsApproval { approval_id, .. } => approval_id,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let awaiting_turn_id = match reg.turn_state() {
+            TurnState::AwaitingApproval { turn_id, .. } => *turn_id,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(
+            reg.abort_turn(awaiting_turn_id + 1, "mismatch"),
+            Err(AgentError::InvalidTurnId)
+        );
+        let aborted_approval = reg
+            .abort_turn(awaiting_turn_id, "user closed modal")
+            .unwrap();
+        assert_eq!(
+            aborted_approval,
+            AbortResult {
+                turn_id: awaiting_turn_id,
+                approval_id: Some(approval_id),
+                target_id: Some(confirm_id),
+                reason: String::from("user closed modal"),
+            }
+        );
+        assert_eq!(*reg.turn_state(), TurnState::Idle);
+        assert_eq!(
+            reg.resume_approval(approval_id, ApprovalDecision::Allow),
+            Err(AgentError::NotAwaitingApproval)
+        );
+
+        // Unmount recovery: target unregisters mid-dispatch, abort_active_turn still recovers.
+        let unmount_turn = match reg
+            .plan_action(&TargetQuery::parse("Auto renew"), ActionCall::new("toggle"))
+            .unwrap()
+        {
+            StepOutcome::Dispatch { turn_id, .. } => turn_id,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(reg.unregister(switch_id).is_some());
+        let recovered = reg.abort_active_turn("target unmounted").unwrap();
+        assert_eq!(
+            recovered,
+            AbortResult {
+                turn_id: unmount_turn,
+                approval_id: None,
+                target_id: Some(switch_id),
+                reason: String::from("target unmounted"),
+            }
+        );
+        assert_eq!(*reg.turn_state(), TurnState::Idle);
+    }
+
+    #[test]
+    fn complete_dispatch_with_handles_canceled_host_error_secret_redaction_and_precedence() {
+        let mut reg = AgentRegistry::new();
+        let pre = ComponentSnapshot::new().with_field("checked", SnapshotValue::Bool(false));
+        let switch_id = reg.register(
+            AgentMetadata::new("switch", "Sync"),
+            pre.clone(),
+            toggle_actions(),
+        );
+        let secret_pre = ComponentSnapshot::new().with_field("value", SnapshotValue::text("old"));
+        let _secret_id = reg.register(
+            AgentMetadata::new("input", "Secret key").with_secret(true),
+            secret_pre.clone(),
+            vec![ActionDescriptor::new("set", "Set value", true)],
+        );
+
+        // 1. Canceled takes precedence over expected_field.
+        let turn_1 = match reg
+            .plan_action(&TargetQuery::parse("Sync"), ActionCall::new("toggle"))
+            .unwrap()
+        {
+            StepOutcome::Dispatch { turn_id, .. } => turn_id,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let outcome_1 = reg
+            .complete_dispatch_with(
+                turn_1,
+                DispatchCompletion::new(pre.clone(), pre.clone())
+                    .with_canceled(true)
+                    .with_expected("checked", SnapshotValue::Bool(true)),
+            )
+            .unwrap();
+        assert!(matches!(outcome_1, StepOutcome::Canceled { turn_id, .. } if turn_id == turn_1));
+        assert_eq!(*reg.turn_state(), TurnState::Idle);
+
+        // 2. HostError takes precedence over canceled and expected_field, and still syncs post_snapshot.
+        let turn_2 = match reg
+            .plan_action(&TargetQuery::parse("Sync"), ActionCall::new("toggle"))
+            .unwrap()
+        {
+            StepOutcome::Dispatch { turn_id, .. } => turn_id,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let post_err = ComponentSnapshot::new()
+            .with_field("checked", SnapshotValue::Bool(false))
+            .with_error("dispatch channel dropped");
+        let outcome_2 = reg
+            .complete_dispatch_with(
+                turn_2,
+                DispatchCompletion::new(pre.clone(), post_err.clone())
+                    .with_canceled(true)
+                    .with_expected("checked", SnapshotValue::Bool(true))
+                    .with_host_error("bridge disconnected"),
+            )
+            .unwrap();
+        match outcome_2 {
+            StepOutcome::HostError {
+                turn_id,
+                message,
+                diff,
+            } => {
+                assert_eq!(turn_id, turn_2);
+                assert_eq!(message, "bridge disconnected");
+                assert!(diff.error_changed);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        assert_eq!(reg.entry(switch_id).unwrap().snapshot, post_err);
+        assert_eq!(*reg.turn_state(), TurnState::Idle);
+
+        // 3. Secret redaction holds under HostError and Canceled.
+        let turn_3 = match reg
+            .plan_action(
+                &TargetQuery::parse("Secret key"),
+                ActionCall::new("set").with_arg("value", SnapshotValue::text("new")),
+            )
+            .unwrap()
+        {
+            StepOutcome::Dispatch { turn_id, .. } => turn_id,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let secret_post =
+            ComponentSnapshot::new().with_field("value", SnapshotValue::text("new-secret"));
+        match reg
+            .complete_dispatch_with(
+                turn_3,
+                DispatchCompletion::new(secret_pre.clone(), secret_post.clone())
+                    .with_host_error("write rejected"),
+            )
+            .unwrap()
+        {
+            StepOutcome::HostError { diff, .. } => {
+                let fd = diff.changed_fields.get("value").unwrap();
+                assert_eq!(fd.before, Some(SnapshotValue::text(REDACTED_PLACEHOLDER)));
+                assert_eq!(fd.after, Some(SnapshotValue::text(REDACTED_PLACEHOLDER)));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let turn_4 = match reg
+            .plan_action(
+                &TargetQuery::parse("Secret key"),
+                ActionCall::new("set").with_arg("value", SnapshotValue::text("another")),
+            )
+            .unwrap()
+        {
+            StepOutcome::Dispatch { turn_id, .. } => turn_id,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let secret_post_2 =
+            ComponentSnapshot::new().with_field("value", SnapshotValue::text("another-secret"));
+        match reg
+            .complete_dispatch_with(
+                turn_4,
+                DispatchCompletion::new(secret_post, secret_post_2).with_canceled(true),
+            )
+            .unwrap()
+        {
+            StepOutcome::Canceled { diff, .. } => {
+                let fd = diff.changed_fields.get("value").unwrap();
+                assert_eq!(fd.before, Some(SnapshotValue::text(REDACTED_PLACEHOLDER)));
+                assert_eq!(fd.after, Some(SnapshotValue::text(REDACTED_PLACEHOLDER)));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn search_supports_multi_match_within_kind_text_pagination_hidden_exclusion_and_secret_redaction()
+    {
+        let mut reg = AgentRegistry::new();
+        let c1 = reg.register(
+            AgentMetadata::new("switch", "Auto renew")
+                .with_section("Settings")
+                .with_section("Billing"),
+            ComponentSnapshot::new().with_field("checked", SnapshotValue::Bool(true)),
+            toggle_actions(),
+        );
+        let c2 = reg.register(
+            AgentMetadata::new("switch", "Auto renew")
+                .with_section("Settings")
+                .with_section("Notifications"),
+            ComponentSnapshot::new().with_field("checked", SnapshotValue::Bool(false)),
+            toggle_actions(),
+        );
+        let c3 = reg.register(
+            AgentMetadata::new("button", "Delete")
+                .with_section("Billing")
+                .with_row("Invoice 42"),
+            ComponentSnapshot::new(),
+            press_actions(),
+        );
+        let c4 = reg.register(
+            AgentMetadata::new("select", "Automatic timezone"),
+            ComponentSnapshot::new()
+                .with_items(vec![String::from("UTC"), String::from("Asia/Seoul")]),
+            vec![ActionDescriptor::new("select", "Choose timezone", true)],
+        );
+        let c5 = reg.register(
+            AgentMetadata::new("input", "API Key")
+                .with_section("Security")
+                .with_secret(true),
+            ComponentSnapshot::new()
+                .with_field("value", SnapshotValue::text("sk-secret-42"))
+                .with_items(vec![String::from("classified-item")]),
+            vec![ActionDescriptor::new("set", "Set key", true)],
+        );
+        let hidden_id = reg.register(
+            AgentMetadata::new("switch", "Auto renew")
+                .with_section("Billing")
+                .with_hidden(true),
+            ComponentSnapshot::new(),
+            toggle_actions(),
+        );
+
+        // Unfiltered search excludes hidden, keeps ComponentId order, redacts secret.
+        let all = reg.search(&SearchFilter::new()).unwrap();
+        assert_eq!(all.total, 5);
+        assert_eq!(all.from, 0);
+        assert_eq!(all.more, 0);
+        let ids: Vec<ComponentId> = all.items.iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec![c1, c2, c3, c4, c5]);
+        assert!(all.items.iter().all(|e| e.id != hidden_id));
+        let secret_entry = all.items.iter().find(|e| e.id == c5).unwrap();
+        assert_eq!(
+            secret_entry.snapshot.fields.get("value"),
+            Some(&SnapshotValue::text(REDACTED_PLACEHOLDER))
+        );
+
+        // Multi-match by text (whole-word: "Auto" matches c1 & c2, NOT "Automatic" on c4).
+        let auto_page = reg.search(&SearchFilter::new().with_text("Auto")).unwrap();
+        assert_eq!(auto_page.total, 2);
+        assert_eq!(
+            auto_page.items.iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![c1, c2]
+        );
+
+        // Filter by within section subsequence + kind.
+        let billing_switches = reg
+            .search(
+                &SearchFilter::new()
+                    .with_within(vec![String::from("Settings"), String::from("Billing")])
+                    .with_kind("switch"),
+            )
+            .unwrap();
+        assert_eq!(billing_switches.total, 1);
+        assert_eq!(billing_switches.items[0].id, c1);
+
+        // Filter by single section via with_section and text matching row / item / ref.
+        let invoice_row = reg
+            .search(
+                &SearchFilter::new()
+                    .with_section("Billing")
+                    .with_text("Invoice 42"),
+            )
+            .unwrap();
+        assert_eq!(invoice_row.total, 1);
+        assert_eq!(invoice_row.items[0].id, c3);
+
+        let tz_item = reg
+            .search(&SearchFilter::new().with_text("Asia/Seoul"))
+            .unwrap();
+        assert_eq!(tz_item.total, 1);
+        assert_eq!(tz_item.items[0].id, c4);
+
+        let by_ref = reg.search(&SearchFilter::new().with_text("c2")).unwrap();
+        assert_eq!(by_ref.total, 1);
+        assert_eq!(by_ref.items[0].id, c2);
+
+        // Secret items are NEVER searchable.
+        let secret_probe = reg
+            .search(&SearchFilter::new().with_text("classified-item"))
+            .unwrap();
+        assert_eq!(secret_probe.total, 0);
+        assert!(secret_probe.items.is_empty());
+
+        // Pagination: from / limit / more across pages and past end.
+        let page_1 = reg
+            .search(&SearchFilter::new().with_from(1).with_limit(2))
+            .unwrap();
+        assert_eq!(page_1.total, 5);
+        assert_eq!(page_1.from, 1);
+        assert_eq!(page_1.more, 2);
+        assert_eq!(
+            page_1.items.iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![c2, c3]
+        );
+
+        let page_2 = reg
+            .search(&SearchFilter::new().with_from(3).with_limit(5))
+            .unwrap();
+        assert_eq!(page_2.total, 5);
+        assert_eq!(page_2.from, 3);
+        assert_eq!(page_2.more, 0);
+        assert_eq!(
+            page_2.items.iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![c4, c5]
+        );
+
+        let past_end = reg
+            .search(&SearchFilter::new().with_from(10).with_limit(2))
+            .unwrap();
+        assert_eq!(past_end.total, 5);
+        assert_eq!(past_end.from, 10);
+        assert_eq!(past_end.more, 0);
+        assert!(past_end.items.is_empty());
+
+        // Serialized with active turns: returns TurnInProgress while executing.
+        let _ = reg
+            .plan_action(&TargetQuery::by_ref("c1"), ActionCall::new("toggle"))
+            .unwrap();
+        assert_eq!(
+            reg.search(&SearchFilter::new()),
+            Err(AgentError::TurnInProgress)
+        );
+    }
+
+    #[test]
+    fn snapshot_full_and_snapshot_with_off_page_reflect_components_off_page_and_turn_state() {
+        let mut reg = AgentRegistry::new();
+        let kept = reg.register(
+            AgentMetadata::new("switch", "Kept"),
+            ComponentSnapshot::new(),
+            toggle_actions(),
+        );
+        let removed = reg.register(
+            AgentMetadata::new("button", "Removed"),
+            ComponentSnapshot::new().with_text("old"),
+            press_actions(),
+        );
+        reg.unregister(removed);
+
+        let turn_id = match reg
+            .plan_action(&TargetQuery::parse("Kept"), ActionCall::new("toggle"))
+            .unwrap()
+        {
+            StepOutcome::Dispatch { turn_id, .. } => turn_id,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let full = reg.snapshot_full();
+        assert_eq!(full.components.len(), 1);
+        assert_eq!(full.components[0].id, kept);
+        assert_eq!(full.off_page.len(), 1);
+        assert_eq!(full.off_page[0].label, "Removed");
+        assert_eq!(full.turn_state, TurnState::Executing { turn_id });
+
+        let without_off_page = reg.snapshot_with_off_page(false);
+        assert_eq!(without_off_page.components.len(), 1);
+        assert!(without_off_page.off_page.is_empty());
+        assert_eq!(
+            without_off_page.turn_state,
+            TurnState::Executing { turn_id }
+        );
+    }
+
+    #[test]
+    fn boundary_scope_hints_and_surface_enforce_monotonic_security_and_merge_rules() {
+        use crate::agent::surface::{AgentBoundaryScope, AgentHints, AgentSurface};
+
+        let parent = AgentBoundaryScope::new()
+            .with_section("Settings")
+            .with_secret(true)
+            .with_confirm("Parent confirm?");
+        let child_override = AgentBoundaryScope::new()
+            .with_section("Billing")
+            .with_hidden(false)
+            .with_secret(false)
+            .with_inert(true)
+            .with_confirm("Child confirm?");
+
+        let merged = parent.merge_child(&child_override);
+        assert_eq!(
+            merged.sections,
+            vec![String::from("Settings"), String::from("Billing")]
+        );
+        assert!(!merged.hidden);
+        // Monotonic OR-propagation: child false cannot clear parent secret=true.
+        assert!(merged.secret);
+        assert!(merged.inert);
+        assert_eq!(merged.confirm.as_deref(), Some("Child confirm?"));
+
+        // Child with confirm=None inherits parent confirm.
+        let child_inherit = AgentBoundaryScope::new()
+            .with_sections(vec![String::from("Keys")])
+            .with_hidden(true);
+        let merged_inherit = parent.merge_child(&child_inherit);
+        assert_eq!(
+            merged_inherit.sections,
+            vec![String::from("Settings"), String::from("Keys")]
+        );
+        assert!(merged_inherit.hidden);
+        assert!(merged_inherit.secret);
+        assert_eq!(merged_inherit.confirm.as_deref(), Some("Parent confirm?"));
+
+        // Surface resolution with both scope and hints.
+        let surface = AgentSurface::new("input", "Default Token")
+            .with_disabled(true)
+            .with_snapshot(ComponentSnapshot::new().with_field("value", SnapshotValue::text("x")))
+            .with_actions(vec![ActionDescriptor::new("set", "Set value", true)]);
+        let hints = AgentHints::new()
+            .with_label("Production Token")
+            .with_row("Row 1")
+            .with_section("API")
+            .with_hidden(false)
+            .with_secret(false)
+            .with_inert(false)
+            .with_confirm("Rotate token?")
+            .with_reveals(vec![String::from("c9")]);
+
+        let resolved = surface.resolve_metadata(Some(&merged), Some(&hints));
+        assert_eq!(resolved.kind, "input");
+        assert_eq!(resolved.label, "Production Token");
+        assert_eq!(resolved.row.as_deref(), Some("Row 1"));
+        assert_eq!(
+            resolved.sections,
+            vec![
+                String::from("Settings"),
+                String::from("Billing"),
+                String::from("API")
+            ]
+        );
+        assert!(!resolved.hidden);
+        assert!(resolved.secret);
+        assert!(resolved.inert);
+        assert!(resolved.disabled);
+        assert_eq!(resolved.confirm.as_deref(), Some("Rotate token?"));
+        assert_eq!(resolved.reveals, vec![String::from("c9")]);
+        assert_eq!(resolved.meta_epoch, 0);
+
+        // Fallback to default_label and scope confirm when hints omit them.
+        let minimal_hints = AgentHints::new().with_hidden(true);
+        let fallback = surface.resolve_metadata(Some(&parent), Some(&minimal_hints));
+        assert_eq!(fallback.label, "Default Token");
+        assert_eq!(fallback.confirm.as_deref(), Some("Parent confirm?"));
+        assert!(fallback.hidden);
+        assert!(fallback.secret);
+    }
+
+    #[test]
+    fn handle_request_dispatches_all_variants_and_tool_descriptors_are_stable() {
+        use crate::agent::wire::{AGENT_TOOL_DESCRIPTORS, agent_tool_descriptors};
+
+        let descriptors = agent_tool_descriptors();
+        assert_eq!(descriptors.len(), 4);
+        assert_eq!(descriptors, &AGENT_TOOL_DESCRIPTORS);
+        assert_eq!(descriptors[0].name, "snapshot");
+        assert!(!descriptors[0].mutates_ui);
+        assert_eq!(descriptors[1].name, "query");
+        assert!(!descriptors[1].mutates_ui);
+        assert_eq!(descriptors[2].name, "act");
+        assert!(descriptors[2].mutates_ui);
+        assert_eq!(descriptors[3].name, "resume_approval");
+        assert!(descriptors[3].mutates_ui);
+
+        let mut reg = AgentRegistry::new();
+        let _switch_id = reg.register(
+            AgentMetadata::new("switch", "Auto renew")
+                .with_section("Billing")
+                .with_confirm("Confirm toggle?"),
+            ComponentSnapshot::new().with_field("checked", SnapshotValue::Bool(false)),
+            toggle_actions(),
+        );
+        let removed_id = reg.register(
+            AgentMetadata::new("button", "Old button"),
+            ComponentSnapshot::new(),
+            press_actions(),
+        );
+        reg.unregister(removed_id);
+
+        // Snapshot (with and without off_page).
+        match reg.handle_request(AgentRequest::Snapshot {
+            include_off_page: true,
+        }) {
+            AgentReply::Snapshot(snap) => {
+                assert_eq!(snap.components.len(), 1);
+                assert_eq!(snap.off_page.len(), 1);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        match reg.handle_request(AgentRequest::Snapshot {
+            include_off_page: false,
+        }) {
+            AgentReply::Snapshot(snap) => {
+                assert_eq!(snap.components.len(), 1);
+                assert!(snap.off_page.is_empty());
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // Search.
+        match reg.handle_request(AgentRequest::Search(SearchFilter::new().with_kind("switch"))) {
+            AgentReply::Search(page) => assert_eq!(page.total, 1),
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // Query.
+        match reg.handle_request(AgentRequest::Query {
+            target: TargetQuery::parse("Billing > Auto renew"),
+        }) {
+            AgentReply::Component(entry) => assert_eq!(entry.meta.label, "Auto renew"),
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // Expect.
+        match reg.handle_request(AgentRequest::Expect {
+            target: TargetQuery::parse("Auto renew"),
+            field: String::from("checked"),
+            expected: SnapshotValue::Bool(false),
+        }) {
+            AgentReply::Step(StepOutcome::ExpectMatched { .. }) => {}
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // Act -> NeedsApproval.
+        let approval_id = match reg.handle_request(AgentRequest::Act {
+            target: TargetQuery::parse("Auto renew"),
+            call: ActionCall::new("toggle"),
+        }) {
+            AgentReply::Step(StepOutcome::NeedsApproval { approval_id, .. }) => approval_id,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // Query while awaiting approval -> Error(TurnInProgress).
+        assert_eq!(
+            reg.handle_request(AgentRequest::Query {
+                target: TargetQuery::parse("Auto renew"),
+            }),
+            AgentReply::Error(AgentError::TurnInProgress)
+        );
+
+        // ResumeApproval -> Dispatch.
+        let turn_id = match reg.handle_request(AgentRequest::ResumeApproval {
+            approval_id,
+            decision: ApprovalDecision::Allow,
+        }) {
+            AgentReply::Step(StepOutcome::Dispatch { turn_id, .. }) => turn_id,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // AbortTurn -> Aborted.
+        match reg.handle_request(AgentRequest::AbortTurn {
+            turn_id,
+            reason: Some(String::from("wire abort")),
+        }) {
+            AgentReply::Aborted(res) => {
+                assert_eq!(res.turn_id, turn_id);
+                assert_eq!(res.reason, "wire abort");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        assert_eq!(*reg.turn_state(), TurnState::Idle);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn serde_derive_bounds_cover_all_v021_agent_types() {
+        use crate::agent::surface::{AgentBoundaryScope, AgentHints, AgentSurface};
+        use crate::agent::wire::AgentToolDescriptor;
+
+        fn assert_serde<T: serde::Serialize + for<'de> serde::Deserialize<'de>>() {}
+        fn assert_serialize<T: serde::Serialize>() {}
+
+        assert_serde::<AbortResult>();
+        assert_serde::<DispatchCompletion>();
+        assert_serde::<StepOutcome>();
+        assert_serde::<SearchFilter>();
+        assert_serde::<SearchPage>();
+        assert_serde::<RegistrySnapshot>();
+        assert_serde::<AgentBoundaryScope>();
+        assert_serde::<AgentHints>();
+        assert_serde::<AgentSurface>();
+        assert_serde::<AgentRequest>();
+        assert_serde::<AgentReply>();
+        assert_serialize::<AgentToolDescriptor>();
     }
 }

@@ -13,7 +13,8 @@ use crate::kernel::ChangeReason;
 use super::batch::SnapshotDiff;
 use super::resolver::ResolveError;
 use super::types::{
-    ActionCall, ActionDispatch, AgentRef, ComponentEntry, ComponentId, SnapshotValue,
+    ActionCall, ActionDispatch, AgentRef, ComponentEntry, ComponentId, ComponentSnapshot,
+    SnapshotValue,
 };
 
 /// Maximum approval attempts before a mutating confirmation target is aborted.
@@ -97,6 +98,58 @@ pub enum TurnState {
     },
 }
 
+/// Result returned when an active agent turn is aborted and restored to [`TurnState::Idle`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct AbortResult {
+    pub turn_id: u64,
+    pub approval_id: Option<u64>,
+    pub target_id: Option<ComponentId>,
+    pub reason: String,
+}
+
+/// Structured settlement report supplied by a host after executing an [`ActionDispatch`].
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct DispatchCompletion {
+    pub pre_snapshot: ComponentSnapshot,
+    pub post_snapshot: ComponentSnapshot,
+    pub expected_field: Option<(String, SnapshotValue)>,
+    pub canceled: bool,
+    pub host_error: Option<String>,
+}
+
+impl DispatchCompletion {
+    /// Creates a settlement report from pre- and post-dispatch component snapshots.
+    pub fn new(pre_snapshot: ComponentSnapshot, post_snapshot: ComponentSnapshot) -> Self {
+        Self {
+            pre_snapshot,
+            post_snapshot,
+            expected_field: None,
+            canceled: false,
+            host_error: None,
+        }
+    }
+
+    /// Asserts that `key` equals `value` in `post_snapshot` for the step to count as applied.
+    pub fn with_expected(mut self, key: impl Into<String>, value: SnapshotValue) -> Self {
+        self.expected_field = Some((key.into(), value));
+        self
+    }
+
+    /// Marks whether the host or transition gate explicitly canceled the dispatch.
+    pub fn with_canceled(mut self, canceled: bool) -> Self {
+        self.canceled = canceled;
+        self
+    }
+
+    /// Records a host-side execution error encountered while applying the dispatch.
+    pub fn with_host_error(mut self, message: impl Into<String>) -> Self {
+        self.host_error = Some(message.into());
+        self
+    }
+}
+
 /// Result produced by planning, resuming, expecting, or settling a protocol step.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -131,6 +184,17 @@ pub enum StepOutcome {
         expected_field: String,
         expected_value: SnapshotValue,
         actual_value: Option<SnapshotValue>,
+        diff: SnapshotDiff,
+    },
+    /// Dispatched action was explicitly canceled by the host or transition gate.
+    Canceled {
+        turn_id: u64,
+        diff: SnapshotDiff,
+    },
+    /// Host encountered an execution error while applying the dispatched action.
+    HostError {
+        turn_id: u64,
+        message: String,
         diff: SnapshotDiff,
     },
     /// Read-only `Expect` step matched the component's visible snapshot field.

@@ -140,11 +140,170 @@ impl fmt::Display for ResolveError {
 
 impl core::error::Error for ResolveError {}
 
+/// Multi-criteria filter and pagination options for [`TargetResolver::search`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct SearchFilter {
+    pub text: Option<String>,
+    pub within: Vec<String>,
+    pub kind: Option<String>,
+    pub from: usize,
+    pub limit: Option<usize>,
+}
+
+impl SearchFilter {
+    /// Creates an unfiltered [`SearchFilter`] starting at offset `0`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Filters matches by text across ref, label, row, sections, and non-secret items.
+    pub fn with_text(mut self, text: impl Into<String>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+
+    /// Restricts matches to components inside the given section subsequence.
+    pub fn with_within(mut self, within: Vec<String>) -> Self {
+        self.within = within;
+        self
+    }
+
+    /// Appends a single section segment to `within`.
+    pub fn with_section(mut self, section: impl Into<String>) -> Self {
+        self.within.push(section.into());
+        self
+    }
+
+    /// Restricts matches to components whose `meta.kind` whole-word matches `kind`.
+    pub fn with_kind(mut self, kind: impl Into<String>) -> Self {
+        self.kind = Some(kind.into());
+        self
+    }
+
+    /// Sets the zero-based pagination offset.
+    pub fn with_from(mut self, from: usize) -> Self {
+        self.from = from;
+        self
+    }
+
+    /// Caps the maximum number of entries returned in the page.
+    pub fn with_limit(mut self, limit: usize) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+}
+
+/// Paginated slice of redacted visible components returned by [`TargetResolver::search`].
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct SearchPage {
+    pub items: Vec<ComponentEntry>,
+    pub total: usize,
+    pub from: usize,
+    pub more: usize,
+}
+
 /// Stateless deterministic resolver over registered component entries.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TargetResolver;
 
 impl TargetResolver {
+    /// Searches visible (non-hidden) entries in deterministic [`ComponentId`] order,
+    /// applying `within`, `kind`, and `text` filters, redacting each match via
+    /// [`ComponentEntry::for_agent`], and paginating by `from`/`limit`.
+    pub fn search(
+        entries: &BTreeMap<ComponentId, ComponentEntry>,
+        filter: &SearchFilter,
+    ) -> SearchPage {
+        let within_tokens: Vec<Vec<String>> =
+            filter.within.iter().map(|s| tokenize_words(s)).collect();
+        if !within_tokens.is_empty() && within_tokens.iter().any(|t| t.is_empty()) {
+            return SearchPage {
+                items: Vec::new(),
+                total: 0,
+                from: filter.from,
+                more: 0,
+            };
+        }
+
+        let kind_tokens: Option<Vec<String>> = match filter.kind.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    let tokens = tokenize_words(trimmed);
+                    if tokens.is_empty() {
+                        return SearchPage {
+                            items: Vec::new(),
+                            total: 0,
+                            from: filter.from,
+                            more: 0,
+                        };
+                    }
+                    Some(tokens)
+                }
+            }
+            None => None,
+        };
+
+        let text_filter: Option<(&str, Vec<String>)> = match filter.text.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some((trimmed, tokenize_words(trimmed)))
+                }
+            }
+            None => None,
+        };
+
+        let matched: Vec<&ComponentEntry> = entries
+            .values()
+            .filter(|entry| {
+                if entry.meta.hidden {
+                    return false;
+                }
+                if !within_tokens.is_empty() && !matches_section_scope(entry, &within_tokens) {
+                    return false;
+                }
+                if let Some(needle) = kind_tokens.as_deref() {
+                    let kind_words = tokenize_words(&entry.meta.kind);
+                    if !contains_whole_words(&kind_words, needle) {
+                        return false;
+                    }
+                }
+                if let Some((raw_text, text_tokens)) = text_filter.as_ref() {
+                    if !entry_matches_search_text(entry, raw_text, text_tokens) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+
+        let total = matched.len();
+        let from = filter.from;
+        let page_iter = matched.into_iter().skip(from);
+        let items: Vec<ComponentEntry> = match filter.limit {
+            Some(limit) => page_iter
+                .take(limit)
+                .map(ComponentEntry::for_agent)
+                .collect(),
+            None => page_iter.map(ComponentEntry::for_agent).collect(),
+        };
+        let more = total.saturating_sub(from.saturating_add(items.len()));
+
+        SearchPage {
+            items,
+            total,
+            from,
+            more,
+        }
+    }
+
     /// Resolves `query` against visible (non-hidden) entries in `entries`.
     ///
     /// Strictly skips `hidden` entries and returns [`ResolveError::AmbiguousTarget`]
@@ -492,4 +651,55 @@ fn matches_section_scope(entry: &ComponentEntry, requested: &[Vec<String>]) -> b
         }
     }
     true
+}
+
+fn entry_matches_search_text(entry: &ComponentEntry, raw_text: &str, needle: &[String]) -> bool {
+    if entry.ref_id.as_str().eq_ignore_ascii_case(raw_text) {
+        return true;
+    }
+
+    if raw_text.contains('>') {
+        let parts: Vec<&str> = raw_text
+            .split('>')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect();
+        if parts.len() >= 2 {
+            let (sections, last) = parts.split_at(parts.len() - 1);
+            let section_tokens: Vec<Vec<String>> =
+                sections.iter().map(|s| tokenize_words(s)).collect();
+            let target_tokens = tokenize_words(last[0]);
+            if !section_tokens.iter().any(|t| t.is_empty())
+                && !target_tokens.is_empty()
+                && matches_section_scope(entry, &section_tokens)
+                && (entry_whole_word_label_or_row(entry, &target_tokens)
+                    || (!entry.meta.secret && entry_matches_item(entry, &target_tokens, false)))
+            {
+                return true;
+            }
+        }
+    }
+
+    if needle.is_empty() {
+        return false;
+    }
+
+    if entry_whole_word_label_or_row(entry, needle) {
+        return true;
+    }
+
+    if entry
+        .meta
+        .sections
+        .iter()
+        .any(|section| contains_whole_words(&tokenize_words(section), needle))
+    {
+        return true;
+    }
+
+    if !entry.meta.secret && entry_matches_item(entry, needle, false) {
+        return true;
+    }
+
+    false
 }

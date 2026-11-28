@@ -8,10 +8,14 @@ pub mod batch;
 pub mod policy;
 pub mod registry;
 pub mod resolver;
+pub mod surface;
 pub mod types;
+pub mod wire;
 
 pub use self::batch::*;
 pub use self::policy::*;
 pub use self::registry::*;
 pub use self::resolver::*;
+pub use self::surface::*;
 pub use self::types::*;
+pub use self::wire::*;

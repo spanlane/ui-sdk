@@ -47,6 +47,16 @@ impl ProgressRootAttributes {
             data_progress_root: "",
         }
     }
+
+    pub fn with_min(mut self, min: f64) -> Self {
+        let min = if min == 0.0 { 0.0 } else { min };
+        self.aria_valuemin = number_attr(min);
+        self
+    }
+
+    pub fn min_str(&self) -> &str {
+        &self.aria_valuemin
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

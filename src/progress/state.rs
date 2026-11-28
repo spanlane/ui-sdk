@@ -1,6 +1,6 @@
 use alloc::borrow::ToOwned;
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::{
@@ -18,22 +18,38 @@ pub const PROGRESS_MIN: f64 = 0.0;
 pub struct Progress {
     relationships: ProgressRelationships,
     value: Option<f64>,
+    min: f64,
     max: f64,
     validation: Vec<ProgressValidation>,
 }
 
 impl Progress {
     pub fn new(scope: ScopeHandle, value: Option<f64>, max: f64) -> Self {
+        Self::with_range(scope, value, PROGRESS_MIN, max)
+    }
+
+    pub fn with_range(scope: ScopeHandle, value: Option<f64>, min: f64, max: f64) -> Self {
         let mut validation = Vec::new();
-        let max = if max.is_finite() && max > PROGRESS_MIN {
-            max
+        let min = if min.is_finite() {
+            if min == 0.0 { 0.0 } else { min }
+        } else {
+            validation.push(ProgressValidation::InvalidMin);
+            PROGRESS_MIN
+        };
+
+        let max = if max.is_finite() && max > min {
+            if max == 0.0 { 0.0 } else { max }
         } else {
             validation.push(ProgressValidation::InvalidMax);
-            PROGRESS_DEFAULT_MAX
+            if min < PROGRESS_DEFAULT_MAX {
+                PROGRESS_DEFAULT_MAX
+            } else {
+                min + PROGRESS_DEFAULT_MAX
+            }
         };
 
         let value = value.and_then(|value| {
-            if value.is_finite() && (PROGRESS_MIN..=max).contains(&value) {
+            if value.is_finite() && (min..=max).contains(&value) {
                 Some(if value == 0.0 { 0.0 } else { value })
             } else {
                 validation.push(ProgressValidation::InvalidValue);
@@ -44,6 +60,7 @@ impl Progress {
         Self {
             relationships: ProgressRelationships::new(scope),
             value,
+            min,
             max,
             validation,
         }
@@ -68,7 +85,11 @@ impl Progress {
     }
 
     pub const fn min(&self) -> f64 {
-        PROGRESS_MIN
+        self.min
+    }
+
+    pub fn min_attr(&self) -> String {
+        self.min.to_string()
     }
 
     pub const fn max(&self) -> f64 {
@@ -88,7 +109,8 @@ impl Progress {
     }
 
     pub fn percentage(&self) -> Option<f64> {
-        self.value.map(|value| (value / self.max) * 100.0)
+        self.value
+            .map(|value| ((value - self.min) / (self.max - self.min)) * 100.0)
     }
 
     pub fn default_value_label(&self) -> Option<String> {
@@ -113,6 +135,7 @@ impl Progress {
             value_label.or_else(|| self.default_value_label()),
             loaded_state_alias,
         )
+        .with_min(self.min)
     }
 
     pub fn indicator(&self, loaded_state_alias: bool) -> ProgressIndicatorAttributes {
