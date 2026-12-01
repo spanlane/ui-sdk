@@ -108,6 +108,191 @@ impl<T: PartialEq> FocusHistory<T> {
     }
 }
 
+/// Classification of where focus resides when an overlay closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum CloseFocusLocation {
+    /// Focus is still inside the closing overlay's focus tree.
+    Inside,
+    /// Focus was lost to the document body/root (e.g., due to unmount or blur).
+    LostToBody,
+    /// Focus has already intentionally moved to an element outside the overlay tree.
+    Outside,
+}
+
+impl CloseFocusLocation {
+    /// Returns `true` when ambient focus restoration is permitted (`Inside` or `LostToBody`).
+    #[inline]
+    pub const fn allows_restore(self) -> bool {
+        !matches!(self, Self::Outside)
+    }
+}
+
+/// Policy governing if and when focus should be restored upon overlay dismissal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum FocusReturnMode {
+    /// Restore focus immediately as part of the close transition.
+    #[default]
+    Immediate,
+    /// Defer focus restoration until the pointer/interaction sequence settles.
+    Later,
+    /// Restore focus only if focus has not moved elsewhere in the meantime.
+    UnlessMoved,
+    /// Suppress focus restoration entirely (even if an explicit return target is set).
+    Never,
+}
+
+impl FocusReturnMode {
+    /// Derives the focus-return mode for an outside-press dismissal.
+    ///
+    /// When the press was not consumed and landed on a focusable outside target, focus
+    /// belongs to that target (`Never`). Otherwise, pointer-down dismissals defer restoration
+    /// (`Later`) while non-pointer-down dismissals restore immediately (`Immediate`).
+    #[inline]
+    pub const fn from_outside_press(
+        is_pointer_down: bool,
+        target_focusable: bool,
+        consumed: bool,
+    ) -> Self {
+        if !consumed && target_focusable {
+            Self::Never
+        } else if is_pointer_down {
+            Self::Later
+        } else {
+            Self::Immediate
+        }
+    }
+}
+
+/// Ordered candidate set for resolving the focus-restoration target when an overlay closes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct FocusReturnCandidates<T> {
+    pub explicit: Option<T>,
+    pub before: Option<T>,
+    pub upstream: Option<T>,
+    pub return_trigger: Option<T>,
+    pub neighbour: Option<T>,
+    pub trigger: Option<T>,
+    pub opened_without_trigger: bool,
+}
+
+impl<T> Default for FocusReturnCandidates<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> FocusReturnCandidates<T> {
+    pub const fn new() -> Self {
+        Self {
+            explicit: None,
+            before: None,
+            upstream: None,
+            return_trigger: None,
+            neighbour: None,
+            trigger: None,
+            opened_without_trigger: false,
+        }
+    }
+
+    pub fn with_explicit(mut self, target: Option<T>) -> Self {
+        self.explicit = target;
+        self
+    }
+
+    pub fn with_before(mut self, target: Option<T>) -> Self {
+        self.before = target;
+        self
+    }
+
+    pub fn with_upstream(mut self, target: Option<T>) -> Self {
+        self.upstream = target;
+        self
+    }
+
+    pub fn with_return_trigger(mut self, target: Option<T>) -> Self {
+        self.return_trigger = target;
+        self
+    }
+
+    pub fn with_neighbour(mut self, target: Option<T>) -> Self {
+        self.neighbour = target;
+        self
+    }
+
+    pub fn with_trigger(mut self, target: Option<T>) -> Self {
+        self.trigger = target;
+        self
+    }
+
+    pub const fn with_opened_without_trigger(mut self, value: bool) -> Self {
+        self.opened_without_trigger = value;
+        self
+    }
+
+    /// Resolves the first eligible focus-restoration candidate according to `location`,
+    /// `mode`, `opened_without_trigger` priority order, and optional bounded [`FocusHistory`].
+    pub fn resolve<F>(
+        &self,
+        location: CloseFocusLocation,
+        mode: FocusReturnMode,
+        history: Option<&FocusHistory<T>>,
+        is_eligible: F,
+    ) -> Option<T>
+    where
+        T: Clone,
+        F: Fn(&T) -> bool,
+    {
+        if matches!(mode, FocusReturnMode::Never) {
+            return None;
+        }
+
+        if let Some(explicit) = &self.explicit
+            && is_eligible(explicit)
+        {
+            return Some(explicit.clone());
+        }
+
+        if !location.allows_restore() {
+            return None;
+        }
+
+        let chain: [&Option<T>; 5] = if self.opened_without_trigger {
+            [
+                &self.before,
+                &self.upstream,
+                &self.return_trigger,
+                &self.neighbour,
+                &self.trigger,
+            ]
+        } else {
+            [
+                &self.return_trigger,
+                &self.before,
+                &self.upstream,
+                &self.neighbour,
+                &self.trigger,
+            ]
+        };
+
+        for candidate in chain {
+            if let Some(target) = candidate
+                && is_eligible(target)
+            {
+                return Some(target.clone());
+            }
+        }
+
+        if let Some(hist) = history {
+            return hist.resolve_focusable(&is_eligible).cloned();
+        }
+
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FocusScope<T> {
     root: T,
@@ -121,6 +306,8 @@ pub struct FocusScope<T> {
     loop_focus: bool,
     active: bool,
     parent_paused: bool,
+    opened_without_trigger: bool,
+    upstream_return_target: Option<T>,
 }
 
 impl<T> FocusScope<T>
@@ -140,6 +327,8 @@ where
             loop_focus: false,
             active: false,
             parent_paused: false,
+            opened_without_trigger: false,
+            upstream_return_target: None,
         }
     }
 
@@ -269,6 +458,64 @@ where
         }
 
         if let Some(last) = &self.last_focused
+            && is_eligible(last)
+        {
+            return Some(last.clone());
+        }
+
+        None
+    }
+
+    pub fn set_opened_without_trigger(&mut self, value: bool) {
+        self.opened_without_trigger = value;
+    }
+
+    pub fn opened_without_trigger(&self) -> bool {
+        self.opened_without_trigger
+    }
+
+    pub fn set_upstream_return_target(&mut self, target: Option<T>) {
+        self.upstream_return_target = target;
+    }
+
+    pub fn upstream_return_target(&self) -> Option<&T> {
+        self.upstream_return_target.as_ref()
+    }
+
+    /// Resolves the return-focus target upon overlay close using [`CloseFocusLocation`]
+    /// and [`FocusReturnMode`] policies via [`FocusReturnCandidates`], falling back to
+    /// `last_focused` when ambient restoration is permitted and no higher-priority candidate
+    /// is eligible.
+    pub fn resolve_restore_focus_with_location<F>(
+        &self,
+        location: CloseFocusLocation,
+        mode: FocusReturnMode,
+        before: Option<&T>,
+        neighbour: Option<&T>,
+        history: Option<&FocusHistory<T>>,
+        is_eligible: F,
+    ) -> Option<T>
+    where
+        F: Fn(&T) -> bool,
+    {
+        if matches!(mode, FocusReturnMode::Never) {
+            return None;
+        }
+
+        let candidates = FocusReturnCandidates::new()
+            .with_explicit(self.explicit_return_focus.clone())
+            .with_before(before.cloned())
+            .with_upstream(self.upstream_return_target.clone())
+            .with_return_trigger(self.restore_focus_to.clone())
+            .with_neighbour(neighbour.cloned())
+            .with_opened_without_trigger(self.opened_without_trigger);
+
+        if let Some(resolved) = candidates.resolve(location, mode, history, &is_eligible) {
+            return Some(resolved);
+        }
+
+        if location.allows_restore()
+            && let Some(last) = &self.last_focused
             && is_eligible(last)
         {
             return Some(last.clone());

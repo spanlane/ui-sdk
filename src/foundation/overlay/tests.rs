@@ -1,12 +1,13 @@
 use alloc::{string::ToString, vec, vec::Vec};
 
 use super::{
-    CardinalSide, DismissLayer, FOCUS_HISTORY_CAPACITY, FloatingLayer, FloatingReadiness,
-    FocusGuards, FocusHistory, FocusScope, OutsidePressPolicy, OverlayCoordinator,
-    OverlayLayerSpec, PlacementAlign, PlacementSide, Point2D, PortalHost, Presence,
-    PresenceController, PresenceState, Rect, Rect2D, Size, StickyStrategy, TransitionStatus,
-    create_grace_area, get_convex_hull, get_exit_side_from_rect, get_padded_exit_points,
-    is_point_in_polygon, is_point_on_segment, resolve_inline_align,
+    CardinalSide, CloseFocusLocation, DismissLayer, FOCUS_HISTORY_CAPACITY, FloatingLayer,
+    FloatingReadiness, FocusGuards, FocusHistory, FocusReturnCandidates, FocusReturnMode,
+    FocusScope, OutsidePressPolicy, OverlayCoordinator, OverlayLayerSpec, PlacementAlign,
+    PlacementSide, Point2D, PortalHost, Presence, PresenceController, PresenceState, Rect, Rect2D,
+    Size, StickyStrategy, TransitionStatus, create_grace_area, get_convex_hull,
+    get_exit_side_from_rect, get_padded_exit_points, is_point_in_polygon, is_point_on_segment,
+    resolve_inline_align,
 };
 use crate::foundation::shared::Direction;
 use crate::kernel::ChangeSource;
@@ -789,4 +790,353 @@ fn coordinator_spec_preserving_registration_rename_merge_and_escape_epochs() {
         assert_eq!(b.to_flags(), (d, bub));
         assert_eq!(DismissBehavior::from_flags(d, bub), b);
     }
+}
+
+#[test]
+fn close_focus_location_and_focus_return_mode_policies() {
+    assert!(CloseFocusLocation::Inside.allows_restore());
+    assert!(CloseFocusLocation::LostToBody.allows_restore());
+    assert!(!CloseFocusLocation::Outside.allows_restore());
+
+    assert_eq!(FocusReturnMode::default(), FocusReturnMode::Immediate);
+
+    // Exhaustive truth table for FocusReturnMode::from_outside_press(is_pointer_down, target_focusable, consumed).
+    assert_eq!(
+        FocusReturnMode::from_outside_press(false, false, false),
+        FocusReturnMode::Immediate
+    );
+    assert_eq!(
+        FocusReturnMode::from_outside_press(false, false, true),
+        FocusReturnMode::Immediate
+    );
+    assert_eq!(
+        FocusReturnMode::from_outside_press(false, true, false),
+        FocusReturnMode::Never
+    );
+    assert_eq!(
+        FocusReturnMode::from_outside_press(false, true, true),
+        FocusReturnMode::Immediate
+    );
+    assert_eq!(
+        FocusReturnMode::from_outside_press(true, false, false),
+        FocusReturnMode::Later
+    );
+    assert_eq!(
+        FocusReturnMode::from_outside_press(true, false, true),
+        FocusReturnMode::Later
+    );
+    assert_eq!(
+        FocusReturnMode::from_outside_press(true, true, false),
+        FocusReturnMode::Never
+    );
+    assert_eq!(
+        FocusReturnMode::from_outside_press(true, true, true),
+        FocusReturnMode::Later
+    );
+}
+
+#[test]
+fn focus_return_candidates_respect_location_mode_priority_and_history_fallback() {
+    let mut history = FocusHistory::new();
+    history.push("hist-old");
+    history.push("hist-disabled");
+    history.push("hist-live");
+
+    let base = FocusReturnCandidates::new()
+        .with_before(Some("before"))
+        .with_upstream(Some("upstream"))
+        .with_return_trigger(Some("return-trigger"))
+        .with_neighbour(Some("neighbour"))
+        .with_trigger(Some("trigger"));
+
+    // Inside and LostToBody both allow ambient restoration; default (opened_without_trigger == false)
+    // prefers return_trigger -> before -> upstream -> neighbour -> trigger.
+    assert_eq!(
+        base.resolve(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |_| true,
+        ),
+        Some("return-trigger")
+    );
+    assert_eq!(
+        base.resolve(
+            CloseFocusLocation::LostToBody,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |_| true,
+        ),
+        Some("return-trigger")
+    );
+
+    // Outside blocks ambient restoration when explicit is absent.
+    assert_eq!(
+        base.resolve(
+            CloseFocusLocation::Outside,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |_| true,
+        ),
+        None
+    );
+
+    // Explicit target overrides Outside location, unless FocusReturnMode::Never is set.
+    let with_explicit = base.clone().with_explicit(Some("explicit"));
+    assert_eq!(
+        with_explicit.resolve(
+            CloseFocusLocation::Outside,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |_| true,
+        ),
+        Some("explicit")
+    );
+    assert_eq!(
+        with_explicit.resolve(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Never,
+            Some(&history),
+            |_| true,
+        ),
+        None
+    );
+    assert_eq!(
+        with_explicit.resolve(
+            CloseFocusLocation::Outside,
+            FocusReturnMode::Never,
+            Some(&history),
+            |_| true,
+        ),
+        None
+    );
+
+    // Ineligible explicit target on Outside does not fall through to ambient chain.
+    assert_eq!(
+        with_explicit.resolve(
+            CloseFocusLocation::Outside,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |id| *id != "explicit",
+        ),
+        None
+    );
+
+    // opened_without_trigger == false exact skip chain:
+    // return_trigger -> before -> upstream -> neighbour -> trigger -> history.
+    assert_eq!(
+        base.resolve(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |id| *id != "return-trigger",
+        ),
+        Some("before")
+    );
+    assert_eq!(
+        base.resolve(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |id| !matches!(*id, "return-trigger" | "before"),
+        ),
+        Some("upstream")
+    );
+    assert_eq!(
+        base.resolve(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |id| !matches!(*id, "return-trigger" | "before" | "upstream"),
+        ),
+        Some("neighbour")
+    );
+    assert_eq!(
+        base.resolve(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |id| !matches!(*id, "return-trigger" | "before" | "upstream" | "neighbour"),
+        ),
+        Some("trigger")
+    );
+    assert_eq!(
+        base.resolve(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |id| !matches!(
+                *id,
+                "return-trigger" | "before" | "upstream" | "neighbour" | "trigger" | "hist-live"
+                    | "hist-disabled"
+            ),
+        ),
+        Some("hist-old")
+    );
+
+    // opened_without_trigger == true exact priority order:
+    // before -> upstream -> return_trigger -> neighbour -> trigger -> history.
+    let triggerless = base.with_opened_without_trigger(true);
+    assert_eq!(
+        triggerless.resolve(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |_| true,
+        ),
+        Some("before")
+    );
+    assert_eq!(
+        triggerless.resolve(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |id| *id != "before",
+        ),
+        Some("upstream")
+    );
+    assert_eq!(
+        triggerless.resolve(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |id| !matches!(*id, "before" | "upstream"),
+        ),
+        Some("return-trigger")
+    );
+    assert_eq!(
+        triggerless.resolve(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |id| !matches!(*id, "before" | "upstream" | "return-trigger"),
+        ),
+        Some("neighbour")
+    );
+    assert_eq!(
+        triggerless.resolve(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Immediate,
+            Some(&history),
+            |id| !matches!(*id, "before" | "upstream" | "return-trigger" | "neighbour"),
+        ),
+        Some("trigger")
+    );
+    assert_eq!(
+        triggerless.resolve(
+            CloseFocusLocation::LostToBody,
+            FocusReturnMode::UnlessMoved,
+            Some(&history),
+            |id| !matches!(
+                *id,
+                "before" | "upstream" | "return-trigger" | "neighbour" | "trigger"
+            ),
+        ),
+        Some("hist-live")
+    );
+}
+
+#[test]
+fn focus_scope_resolve_restore_focus_with_location_end_to_end() {
+    let mut history = FocusHistory::new();
+    history.push("hist-entry");
+
+    let mut scope = FocusScope::new("dialog-root");
+    assert!(!scope.opened_without_trigger());
+    assert_eq!(scope.upstream_return_target(), None);
+
+    scope.capture_restore_target(Some("trigger-btn"));
+    scope.set_upstream_return_target(Some("parent-trigger"));
+    assert_eq!(scope.upstream_return_target(), Some(&"parent-trigger"));
+    assert!(scope.focus("dialog-root"));
+
+    // Standard trigger-opened scope prefers restore_focus_to over before/upstream.
+    assert_eq!(
+        scope.resolve_restore_focus_with_location(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Immediate,
+            Some(&"external-before"),
+            Some(&"neighbour-btn"),
+            Some(&history),
+            |_| true,
+        ),
+        Some("trigger-btn")
+    );
+
+    // Triggerless scope prefers before -> upstream -> restore_focus_to -> neighbour -> history -> last_focused.
+    scope.set_opened_without_trigger(true);
+    assert!(scope.opened_without_trigger());
+    assert_eq!(
+        scope.resolve_restore_focus_with_location(
+            CloseFocusLocation::LostToBody,
+            FocusReturnMode::Later,
+            Some(&"external-before"),
+            Some(&"neighbour-btn"),
+            Some(&history),
+            |_| true,
+        ),
+        Some("external-before")
+    );
+    assert_eq!(
+        scope.resolve_restore_focus_with_location(
+            CloseFocusLocation::LostToBody,
+            FocusReturnMode::Immediate,
+            Some(&"external-before"),
+            Some(&"neighbour-btn"),
+            Some(&history),
+            |id| *id != "external-before",
+        ),
+        Some("parent-trigger")
+    );
+
+    // Falls back to last_focused when candidate chain and history are exhausted and restore is allowed.
+    assert_eq!(
+        scope.resolve_restore_focus_with_location(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Immediate,
+            Some(&"external-before"),
+            Some(&"neighbour-btn"),
+            Some(&history),
+            |id| *id == "dialog-root",
+        ),
+        Some("dialog-root")
+    );
+
+    // Outside blocks ambient candidates and last_focused fallback.
+    assert_eq!(
+        scope.resolve_restore_focus_with_location(
+            CloseFocusLocation::Outside,
+            FocusReturnMode::Immediate,
+            Some(&"external-before"),
+            Some(&"neighbour-btn"),
+            Some(&history),
+            |_| true,
+        ),
+        None
+    );
+
+    // Explicit return focus overrides Outside, but FocusReturnMode::Never still suppresses it.
+    scope.set_explicit_return_focus(Some("explicit-target"));
+    assert_eq!(
+        scope.resolve_restore_focus_with_location(
+            CloseFocusLocation::Outside,
+            FocusReturnMode::Immediate,
+            Some(&"external-before"),
+            Some(&"neighbour-btn"),
+            Some(&history),
+            |_| true,
+        ),
+        Some("explicit-target")
+    );
+    assert_eq!(
+        scope.resolve_restore_focus_with_location(
+            CloseFocusLocation::Inside,
+            FocusReturnMode::Never,
+            Some(&"external-before"),
+            Some(&"neighbour-btn"),
+            Some(&history),
+            |_| true,
+        ),
+        None
+    );
 }

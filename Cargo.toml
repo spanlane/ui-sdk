@@ -1,11 +1,12 @@
 [package]
 name = "ui-sdk"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 rust-version = "1.85"
 description = "Pure-Rust, host-neutral, #![no_std] + alloc headless UI kernel, composable interaction behaviors, WAI-ARIA attribute models, and agent-operability protocol."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/techton7/ui-sdk"
+homepage = "https://github.com/techton7/ui-sdk"
 documentation = "https://docs.rs/ui-sdk"
 readme = "README.md"
 keywords = ["ui", "headless", "aria", "accessibility", "state-machine"]
@@ -31,7 +32,7 @@ foundation = ["foundation-overlay", "foundation-date-time"]
 foundation-overlay = []
 foundation-date-time = []
 
-# Category bundles (Complete 47-module M1 topology)
+# Category bundles (46 headless primitives across 7 categories)
 disclosure = [
     "accordion",
     "collapsible",
@@ -93,7 +94,7 @@ date-time = [
     "time-range-field",
 ]
 
-# Wave 1A individual kebab-case primitive features (with explicit transitive deps)
+# Core display & disclosure primitive features (with explicit transitive deps)
 accessible-icon = ["foundation"]
 aspect-ratio = ["foundation"]
 avatar = ["foundation"]
@@ -106,7 +107,7 @@ scroll-area = ["foundation"]
 separator = ["foundation"]
 visually-hidden = ["foundation"]
 
-# Wave 1B individual kebab-case primitive features
+# Input & control primitive features
 checkbox = ["foundation"]
 field = ["foundation"]
 pagination = ["foundation"]
@@ -118,7 +119,7 @@ switch = ["foundation"]
 toggle = ["foundation", "button"]
 toggle-group = ["foundation"]
 
-# Wave 1C individual kebab-case primitive features
+# Overlay & navigation primitive features
 dialog = ["foundation", "foundation-overlay"]
 hover-card = ["foundation", "foundation-overlay"]
 navigation-menu = ["foundation", "foundation-overlay"]
@@ -127,7 +128,7 @@ tabs = ["foundation"]
 toast = ["foundation", "foundation-overlay"]
 tooltip = ["foundation", "foundation-overlay"]
 
-# Wave 1D individual kebab-case primitive features (Search, List & Date-Time)
+# Search, list & date-time primitive features
 calendar = ["foundation", "foundation-date-time"]
 combobox = ["foundation", "foundation-overlay"]
 command = ["foundation"]
@@ -137,7 +138,7 @@ date-range-field = ["foundation", "foundation-date-time"]
 date-range-picker = ["foundation", "foundation-date-time", "date-picker"]
 select = ["foundation", "foundation-overlay"]
 
-# Wave 2 individual kebab-case primitive features (Dependent Primitives)
+# Composed & dependent primitive features
 accordion = ["foundation", "collapsible"]
 alert-dialog = ["foundation", "foundation-overlay", "dialog"]
 range-calendar = ["foundation", "foundation-date-time", "calendar"]
@@ -145,7 +146,7 @@ time-field = ["foundation", "foundation-date-time", "date-field"]
 time-range-field = ["foundation", "foundation-date-time", "date-range-field"]
 toolbar = ["foundation", "separator", "toggle-group"]
 
-# Wave 3 individual kebab-case primitive features (Menu Family)
+# Menu family primitive features
 menu = ["foundation", "foundation-overlay", "checkbox"]
 dropdown-menu = ["menu"]
 context-menu = ["menu"]
