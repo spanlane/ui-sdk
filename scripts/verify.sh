@@ -91,6 +91,7 @@ if [[ "$skip_checks" == false ]]; then
         avatar \
         button \
         calendar \
+        carousel \
         checkbox \
         collapsible \
         combobox \
@@ -101,21 +102,25 @@ if [[ "$skip_checks" == false ]]; then
         date-range-field \
         date-range-picker \
         dialog \
+        drawer \
         dropdown-menu \
         field \
         hover-card \
         label \
         menu \
         menubar \
+        message-scroller \
         meter \
         navigation-menu \
         pagination \
         pin-input \
         popover \
         progress \
+        questionnaire \
         radio-group \
         range-calendar \
         rating-group \
+        resizable \
         scroll-area \
         select \
         separator \

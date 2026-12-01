@@ -28,6 +28,8 @@ pub mod avatar;
 pub mod button;
 #[cfg(feature = "calendar")]
 pub mod calendar;
+#[cfg(feature = "carousel")]
+pub mod carousel;
 #[cfg(feature = "checkbox")]
 pub mod checkbox;
 #[cfg(feature = "collapsible")]
@@ -48,6 +50,8 @@ pub mod date_range_field;
 pub mod date_range_picker;
 #[cfg(feature = "dialog")]
 pub mod dialog;
+#[cfg(feature = "drawer")]
+pub mod drawer;
 #[cfg(feature = "dropdown-menu")]
 pub mod dropdown_menu;
 #[cfg(feature = "field")]
@@ -68,6 +72,8 @@ pub mod math;
 pub mod menu;
 #[cfg(feature = "menubar")]
 pub mod menubar;
+#[cfg(feature = "message-scroller")]
+pub mod message_scroller;
 #[cfg(feature = "meter")]
 pub mod meter;
 #[cfg(feature = "navigation-menu")]
@@ -80,12 +86,16 @@ pub mod pin_input;
 pub mod popover;
 #[cfg(feature = "progress")]
 pub mod progress;
+#[cfg(feature = "questionnaire")]
+pub mod questionnaire;
 #[cfg(feature = "radio-group")]
 pub mod radio_group;
 #[cfg(feature = "range-calendar")]
 pub mod range_calendar;
 #[cfg(feature = "rating-group")]
 pub mod rating_group;
+#[cfg(feature = "resizable")]
+pub mod resizable;
 #[cfg(feature = "scroll-area")]
 pub mod scroll_area;
 #[cfg(feature = "select")]

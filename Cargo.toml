@@ -32,7 +32,7 @@ foundation = ["foundation-overlay", "foundation-date-time"]
 foundation-overlay = []
 foundation-date-time = []
 
-# Category bundles (46 headless primitives across 7 categories)
+# Category bundles (51 headless primitives across 7 categories)
 disclosure = [
     "accordion",
     "collapsible",
@@ -44,6 +44,7 @@ inputs = [
     "command",
     "field",
     "pin-input",
+    "questionnaire",
     "radio-group",
     "rating-group",
     "select",
@@ -56,10 +57,13 @@ display = [
     "accessible-icon",
     "aspect-ratio",
     "avatar",
+    "carousel",
     "label",
+    "message-scroller",
     "meter",
     "pagination",
     "progress",
+    "resizable",
     "scroll-area",
     "separator",
     "visually-hidden",
@@ -72,6 +76,7 @@ navigation = [
 overlays = [
     "alert-dialog",
     "dialog",
+    "drawer",
     "hover-card",
     "popover",
     "toast",
@@ -99,10 +104,13 @@ accessible-icon = ["foundation"]
 aspect-ratio = ["foundation"]
 avatar = ["foundation"]
 button = ["foundation"]
+carousel = ["foundation"]
 collapsible = ["foundation"]
 label = ["foundation"]
+message-scroller = ["foundation"]
 meter = ["foundation"]
 progress = ["foundation"]
+resizable = ["foundation"]
 scroll-area = ["foundation"]
 separator = ["foundation"]
 visually-hidden = ["foundation"]
@@ -112,6 +120,7 @@ checkbox = ["foundation"]
 field = ["foundation"]
 pagination = ["foundation"]
 pin-input = ["foundation"]
+questionnaire = ["foundation"]
 radio-group = ["foundation"]
 rating-group = ["foundation"]
 slider = ["foundation"]
@@ -121,6 +130,7 @@ toggle-group = ["foundation"]
 
 # Overlay & navigation primitive features
 dialog = ["foundation", "foundation-overlay"]
+drawer = ["foundation", "foundation-overlay"]
 hover-card = ["foundation", "foundation-overlay"]
 navigation-menu = ["foundation", "foundation-overlay"]
 popover = ["foundation", "foundation-overlay"]
