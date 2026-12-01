@@ -37,10 +37,10 @@ if let Some(token) = gate.begin_ask(true, &ctx) {
 }
 
 // Headless primitive relationships & lifecycle state
-let relationships = DialogRelationships::new(ScopeHandle::new("settings-dialog"));
+let relationships = DialogRelationships::new(ScopeHandle::root("settings-dialog"));
 let lifecycle = DialogLifecycle::new(&relationships, *gate.value());
-assert_eq!(relationships.content_id(), "settings-dialog-content");
-assert!(lifecycle.presence().is_open());
+assert_eq!(relationships.content_id(), "15:settings-dialog|7:content");
+assert!(lifecycle.presence().is_mounted());
 ```
 
 ## Feature Flags
