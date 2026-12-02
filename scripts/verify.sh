@@ -78,7 +78,7 @@ if [[ "$skip_checks" == false ]]; then
     cargo check --all-features --lib
     # 4. WASM32 host-neutrality check
     cargo check --all-features --target wasm32-unknown-unknown --lib
-    # 5. Individual subsystem & complete 47-module primitive feature isolation checks (no_std)
+    # 5. Individual subsystem & complete 49-module primitive feature isolation checks (no_std)
     for feat in \
         agent \
         foundation \
@@ -109,14 +109,12 @@ if [[ "$skip_checks" == false ]]; then
         label \
         menu \
         menubar \
-        message-scroller \
         meter \
         navigation-menu \
         pagination \
         pin-input \
         popover \
         progress \
-        questionnaire \
         radio-group \
         range-calendar \
         rating-group \

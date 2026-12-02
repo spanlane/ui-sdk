@@ -13,6 +13,7 @@ pub struct DrawerRelationships {
     description_id: String,
     close_id: String,
     handle_id: String,
+    outlet_id: String,
     focus_guard_before_id: String,
     focus_guard_after_id: String,
 }
@@ -28,6 +29,7 @@ impl DrawerRelationships {
             description_id: scope.qualify("description"),
             close_id: scope.qualify("close"),
             handle_id: scope.qualify("handle"),
+            outlet_id: scope.qualify("outlet"),
             focus_guard_before_id: scope.qualify("focus-guard-before"),
             focus_guard_after_id: scope.qualify("focus-guard-after"),
             scope,
@@ -50,6 +52,15 @@ impl DrawerRelationships {
 
     pub fn set_content_id(&mut self, content_id: impl Into<String>) {
         self.content_id = content_id.into();
+    }
+
+    pub fn with_outlet_id(mut self, outlet_id: impl Into<String>) -> Self {
+        self.outlet_id = outlet_id.into();
+        self
+    }
+
+    pub fn set_outlet_id(&mut self, outlet_id: impl Into<String>) {
+        self.outlet_id = outlet_id.into();
     }
 
     pub fn scope(&self) -> &ScopeHandle {
@@ -86,6 +97,10 @@ impl DrawerRelationships {
 
     pub fn handle_id(&self) -> &str {
         &self.handle_id
+    }
+
+    pub fn outlet_id(&self) -> &str {
+        &self.outlet_id
     }
 
     pub fn focus_guard_before_id(&self) -> &str {

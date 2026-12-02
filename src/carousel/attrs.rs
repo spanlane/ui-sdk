@@ -1,4 +1,4 @@
-use alloc::{borrow::ToOwned, format, string::String};
+use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
 
 use crate::foundation::shared::{data_disabled_attr, data_presence_attr};
 
@@ -83,7 +83,7 @@ pub struct CarouselItemAttrs {
     pub index: usize,
     pub role: Option<&'static str>,
     pub aria_roledescription: Option<&'static str>,
-    pub aria_label: String,
+    pub aria_label: Option<String>,
     pub aria_hidden: Option<&'static str>,
     pub inert: bool,
     pub data_orientation: &'static str,
@@ -100,14 +100,15 @@ impl CarouselItemAttrs {
     ) -> Self {
         let disabled = state.is_disabled();
         let active = !disabled && state.is_slide_active(index);
-        let hidden = !disabled && !in_view;
+        let focused = state.focused_slide() == Some(index);
+        let hidden = !disabled && !in_view && !focused;
         let total = state.slide_count().max(index + 1);
         Self {
             id: relationships.slide_id(index),
             index,
             role: (!disabled).then_some("group"),
             aria_roledescription: (!disabled).then_some("slide"),
-            aria_label: format!("{} of {}", index + 1, total),
+            aria_label: (!disabled).then(|| format!("{} of {}", index + 1, total)),
             aria_hidden: hidden.then_some("true"),
             inert: hidden,
             data_orientation: state.orientation().as_str(),
@@ -123,13 +124,16 @@ pub struct CarouselStepAttrs {
     pub button_type: &'static str,
     pub aria_controls: String,
     pub aria_label: &'static str,
-    pub disabled: bool,
     pub aria_disabled: Option<&'static str>,
     pub data_disabled: Option<&'static str>,
     pub hidden: bool,
 }
 
 impl CarouselStepAttrs {
+    pub const fn is_disabled(&self) -> bool {
+        self.aria_disabled.is_some()
+    }
+
     pub fn previous(state: &CarouselState, relationships: &CarouselRelationships) -> Self {
         let step_disabled = !state.can_scroll_prev();
         Self {
@@ -137,7 +141,6 @@ impl CarouselStepAttrs {
             button_type: "button",
             aria_controls: relationships.content_id().to_owned(),
             aria_label: "Previous slide",
-            disabled: step_disabled,
             aria_disabled: step_disabled.then_some("true"),
             data_disabled: data_disabled_attr(step_disabled),
             hidden: state.is_disabled(),
@@ -151,7 +154,6 @@ impl CarouselStepAttrs {
             button_type: "button",
             aria_controls: relationships.content_id().to_owned(),
             aria_label: "Next slide",
-            disabled: step_disabled,
             aria_disabled: step_disabled.then_some("true"),
             data_disabled: data_disabled_attr(step_disabled),
             hidden: state.is_disabled(),
@@ -202,6 +204,12 @@ impl CarouselIndicatorAttrs {
     ) -> Self {
         let count = state.snap_count();
         let selected = count > 0 && index == state.active_index();
+        let slides = state.page_slides(index);
+        let aria_controls = slides
+            .iter()
+            .map(|&slide_idx| relationships.slide_id(slide_idx))
+            .collect::<Vec<String>>()
+            .join(" ");
         Self {
             id: relationships.indicator_id(index),
             index,
@@ -209,10 +217,33 @@ impl CarouselIndicatorAttrs {
             button_type: "button",
             tabindex: if selected { 0 } else { -1 },
             aria_selected: if selected { "true" } else { "false" },
-            aria_controls: relationships.slide_id(index),
+            aria_controls,
             aria_label: format!("Go to slide {}", index + 1),
             data_selected: data_presence_attr(selected),
             hidden: state.is_disabled() || index >= count,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CarouselPlayToggleAttrs {
+    pub id: String,
+    pub button_type: &'static str,
+    pub aria_controls: String,
+    pub data_playing: Option<&'static str>,
+    pub data_paused: Option<&'static str>,
+    pub hidden: bool,
+}
+
+impl CarouselPlayToggleAttrs {
+    pub fn from_state(state: &CarouselState, relationships: &CarouselRelationships) -> Self {
+        Self {
+            id: relationships.play_toggle_id().to_owned(),
+            button_type: "button",
+            aria_controls: relationships.content_id().to_owned(),
+            data_playing: data_presence_attr(state.is_playing()),
+            data_paused: data_presence_attr(state.is_playing() && state.is_paused()),
+            hidden: state.is_disabled(),
         }
     }
 }

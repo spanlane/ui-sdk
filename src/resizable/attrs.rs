@@ -5,7 +5,6 @@ pub struct ResizableGroupAttributes {
     pub(crate) id: String,
     pub(crate) aria_orientation: &'static str,
     pub(crate) data_orientation: &'static str,
-    pub(crate) data_panel_group_direction: &'static str,
     pub(crate) data_disabled: Option<&'static str>,
     pub(crate) data_dragging: Option<&'static str>,
 }
@@ -23,10 +22,6 @@ impl ResizableGroupAttributes {
         self.data_orientation
     }
 
-    pub const fn data_panel_group_direction(&self) -> &'static str {
-        self.data_panel_group_direction
-    }
-
     pub const fn data_disabled(&self) -> Option<&'static str> {
         self.data_disabled
     }
@@ -36,11 +31,10 @@ impl ResizableGroupAttributes {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResizablePanelAttributes {
     pub(crate) id: String,
     pub(crate) data_orientation: &'static str,
-    pub(crate) data_panel_size: f64,
     pub(crate) data_collapsed: Option<&'static str>,
     pub(crate) inert: bool,
 }
@@ -52,10 +46,6 @@ impl ResizablePanelAttributes {
 
     pub const fn data_orientation(&self) -> &'static str {
         self.data_orientation
-    }
-
-    pub const fn data_panel_size(&self) -> f64 {
-        self.data_panel_size
     }
 
     pub const fn data_collapsed(&self) -> Option<&'static str> {
@@ -80,7 +70,6 @@ pub struct ResizableHandleAttributes {
     pub(crate) aria_controls: String,
     pub(crate) aria_disabled: Option<&'static str>,
     pub(crate) data_disabled: Option<&'static str>,
-    pub(crate) data_resize_handle_state: &'static str,
     pub(crate) data_dragging: Option<&'static str>,
     pub(crate) data_hovering: Option<&'static str>,
 }
@@ -130,10 +119,6 @@ impl ResizableHandleAttributes {
 
     pub const fn data_disabled(&self) -> Option<&'static str> {
         self.data_disabled
-    }
-
-    pub const fn data_resize_handle_state(&self) -> &'static str {
-        self.data_resize_handle_state
     }
 
     pub const fn data_dragging(&self) -> Option<&'static str> {

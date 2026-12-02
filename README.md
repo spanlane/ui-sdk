@@ -14,7 +14,7 @@
 - **`#![no_std]` + `alloc` ready**: Compiles without `std` using IEEE-754-safe pure-Rust math helpers when `default-features = false`, with `std` enabled by default.
 - **Borrow-safe 3-phase kernel (`kernel`)**: Separates `Propose -> Veto -> Commit` transitions (`TransitionGate<T>`, `ChangeContext`, `ChangeReason`, `ChangeSource`) so reactive UI frameworks (`Signal` / `RefCell`) never panic on re-entrant `on_change` callbacks or uncontrolled cancellation.
 - **Shared foundation (`foundation`)**: Deterministic ARIA relationships, roving focus (1D and 2D RTL grids), typeahead, overlay coordination, presence transitions, focus scoping, and date/time engines.
-- **46 headless primitives**: Typed state machines, relationship maps, and WAI-ARIA attribute builders behind granular kebab-case Cargo feature flags and 7 category bundles.
+- **49 headless primitives**: Typed state machines, relationship maps, and WAI-ARIA attribute builders behind granular kebab-case Cargo feature flags and 7 category bundles.
 - **Host-neutral agent protocol (`agent`)**: Pure-data `Send + Sync` `AgentRegistry`, `TargetResolver`, `PolicyGate`, non-blocking approval state machine (`TurnState::AwaitingApproval`), and `BatchPlan` supporting WebMCP and native IPC bridges without trait-object borrow hazards.
 
 ## Quick Start
@@ -53,9 +53,9 @@ assert!(lifecycle.presence().is_mounted());
 - **7 category bundles**:
   - `disclosure`: `accordion`, `collapsible`
   - `inputs`: `button`, `checkbox`, `combobox`, `command`, `field`, `pin-input`, `radio-group`, `rating-group`, `select`, `slider`, `switch`, `toggle`, `toggle-group`
-  - `display`: `accessible-icon`, `aspect-ratio`, `avatar`, `label`, `meter`, `pagination`, `progress`, `scroll-area`, `separator`, `visually-hidden`
+  - `display`: `accessible-icon`, `aspect-ratio`, `avatar`, `carousel`, `label`, `meter`, `pagination`, `progress`, `resizable`, `scroll-area`, `separator`, `visually-hidden`
   - `navigation`: `navigation-menu`, `tabs`, `toolbar`
-  - `overlays`: `alert-dialog`, `dialog`, `hover-card`, `popover`, `toast`, `tooltip`
+  - `overlays`: `alert-dialog`, `dialog`, `drawer`, `hover-card`, `popover`, `toast`, `tooltip`
   - `menus`: `context-menu`, `dropdown-menu`, `menu`, `menubar`
   - `date-time`: `calendar`, `date-field`, `date-picker`, `date-range-field`, `date-range-picker`, `range-calendar`, `time-field`, `time-range-field`
 - `full`: Enables `foundation`, `agent`, and all 7 primitive category bundles.

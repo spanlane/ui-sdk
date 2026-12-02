@@ -1,12 +1,13 @@
 use alloc::{
     borrow::ToOwned,
+    string::{String, ToString},
     vec,
     vec::Vec,
 };
 
 use crate::{
     foundation::{
-        overlay::PortalHost,
+        overlay::{DismissLayer, FocusGuards, FocusScope, NestedOverlayState, PortalHost, Presence},
         shared::{ScopeHandle, data_presence_attr},
         state::DataState,
     },
@@ -16,8 +17,9 @@ use crate::{
 use super::{
     attrs::{
         DrawerCloseAttributes, DrawerContentAttributes, DrawerDescriptionAttributes,
-        DrawerHandleAttributes, DrawerOverlayAttributes, DrawerPortalAttributes,
-        DrawerRootAttributes, DrawerTitleAttributes, DrawerTriggerAttributes,
+        DrawerHandleAttributes, DrawerOutletAttributes, DrawerOverlayAttributes,
+        DrawerPortalAttributes, DrawerRootAttributes, DrawerTitleAttributes,
+        DrawerTriggerAttributes,
     },
     relationships::DrawerRelationships,
     types::{
@@ -28,8 +30,224 @@ use super::{
     },
 };
 
+const VELOCITY_TRACKER_CAPACITY: usize = 20;
+const DEFAULT_VELOCITY_HORIZON_MS: f64 = 70.0;
+const DEFAULT_VELOCITY_STALE_AFTER_MS: f64 = 40.0;
+const DEFAULT_VELOCITY_MAX_SPEED_PX_PER_MS: f64 = 8.0;
+
+/// Fixed-capacity ring-buffer velocity tracker matching least-squares release
+/// velocity estimation (degree-2 polynomial for `>= 4` samples, linear slope
+/// for `2..=3` samples, `0.0` for `< 2` samples or stale input).
+///
+/// Allocates no heap memory and is `#![no_std]`-compatible.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DrawerVelocityTracker {
+    times: [f64; VELOCITY_TRACKER_CAPACITY],
+    positions: [f64; VELOCITY_TRACKER_CAPACITY],
+    count: usize,
+    newest_index: usize,
+    horizon_ms: f64,
+    stale_after_ms: f64,
+    max_speed_px_per_ms: f64,
+}
+
+impl Default for DrawerVelocityTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DrawerVelocityTracker {
+    pub const fn new() -> Self {
+        Self {
+            times: [0.0; VELOCITY_TRACKER_CAPACITY],
+            positions: [0.0; VELOCITY_TRACKER_CAPACITY],
+            count: 0,
+            newest_index: 0,
+            horizon_ms: DEFAULT_VELOCITY_HORIZON_MS,
+            stale_after_ms: DEFAULT_VELOCITY_STALE_AFTER_MS,
+            max_speed_px_per_ms: DEFAULT_VELOCITY_MAX_SPEED_PX_PER_MS,
+        }
+    }
+
+    pub const fn with_horizon_ms(mut self, horizon_ms: f64) -> Self {
+        self.horizon_ms = horizon_ms;
+        self
+    }
+
+    pub const fn with_stale_after_ms(mut self, stale_after_ms: f64) -> Self {
+        self.stale_after_ms = stale_after_ms;
+        self
+    }
+
+    pub const fn with_max_speed(mut self, max_speed_px_per_ms: f64) -> Self {
+        self.max_speed_px_per_ms = max_speed_px_per_ms;
+        self
+    }
+
+    pub const fn len(&self) -> usize {
+        self.count
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Records a pointer sample `(position_px, timestamp_ms)`.
+    /// Non-finite inputs and non-increasing timestamps are ignored.
+    pub fn push(&mut self, position_px: f64, timestamp_ms: f64) {
+        if !position_px.is_finite() || !timestamp_ms.is_finite() {
+            return;
+        }
+        if self.count > 0 && timestamp_ms <= self.times[self.newest_index] {
+            return;
+        }
+        let next_index = if self.count == 0 {
+            0
+        } else {
+            (self.newest_index + 1) % VELOCITY_TRACKER_CAPACITY
+        };
+        self.newest_index = next_index;
+        self.times[next_index] = timestamp_ms;
+        self.positions[next_index] = position_px;
+        if self.count < VELOCITY_TRACKER_CAPACITY {
+            self.count += 1;
+        }
+    }
+
+    /// Clears all recorded samples so the next gesture starts fresh.
+    pub fn reset(&mut self) {
+        self.count = 0;
+        self.newest_index = 0;
+    }
+
+    /// Computes the estimated velocity in `px/ms` at `now_ms`.
+    /// Returns `0.0` when fewer than 2 samples exist, when `now_ms` is non-finite,
+    /// or when the newest sample is older than `stale_after_ms`.
+    pub fn velocity_at(&self, now_ms: f64) -> f64 {
+        if self.count < 2 || !now_ms.is_finite() {
+            return 0.0;
+        }
+        let newest = self.times[self.newest_index];
+        if !newest.is_finite() || now_ms - newest > self.stale_after_ms {
+            return 0.0;
+        }
+
+        let mut window_times = [0.0; VELOCITY_TRACKER_CAPACITY];
+        let mut window_positions = [0.0; VELOCITY_TRACKER_CAPACITY];
+        let mut window_count = 0usize;
+
+        let horizon = if self.horizon_ms.is_finite() && self.horizon_ms > 0.0 {
+            self.horizon_ms
+        } else {
+            DEFAULT_VELOCITY_HORIZON_MS
+        };
+
+        for step in 0..self.count {
+            let age = self.count - 1 - step;
+            let index = (self.newest_index + VELOCITY_TRACKER_CAPACITY - age)
+                % VELOCITY_TRACKER_CAPACITY;
+            let t = self.times[index];
+            if newest - t > horizon {
+                continue;
+            }
+            window_times[window_count] = t;
+            window_positions[window_count] = self.positions[index];
+            window_count += 1;
+        }
+
+        let fitted = least_squares_velocity(
+            &window_times[..window_count],
+            &window_positions[..window_count],
+        );
+        if !fitted.is_finite() {
+            return 0.0;
+        }
+        let max_speed = if self.max_speed_px_per_ms.is_finite() && self.max_speed_px_per_ms > 0.0 {
+            self.max_speed_px_per_ms
+        } else {
+            DEFAULT_VELOCITY_MAX_SPEED_PX_PER_MS
+        };
+        fitted.clamp(-max_speed, max_speed)
+    }
+}
+
+fn least_squares_velocity(times: &[f64], positions: &[f64]) -> f64 {
+    let count = times.len();
+    if count < 2 {
+        return 0.0;
+    }
+    if count < 4 {
+        return linear_slope(times, positions);
+    }
+    let newest = times[count - 1];
+    let mut s0 = 0.0;
+    let mut s1 = 0.0;
+    let mut s2 = 0.0;
+    let mut s3 = 0.0;
+    let mut s4 = 0.0;
+    let mut x0 = 0.0;
+    let mut x1 = 0.0;
+    let mut x2 = 0.0;
+
+    for index in 0..count {
+        let t = times[index] - newest;
+        let x = positions[index];
+        let t2 = t * t;
+        s0 += 1.0;
+        s1 += t;
+        s2 += t2;
+        s3 += t2 * t;
+        s4 += t2 * t2;
+        x0 += x;
+        x1 += x * t;
+        x2 += x * t2;
+    }
+
+    let determinant = s0 * (s2 * s4 - s3 * s3)
+        - s1 * (s1 * s4 - s3 * s2)
+        + s2 * (s1 * s3 - s2 * s2);
+    if !determinant.is_finite() || determinant.abs() < 1e-9 {
+        return linear_slope(times, positions);
+    }
+    let numerator = s0 * (x1 * s4 - s3 * x2)
+        - x0 * (s1 * s4 - s3 * s2)
+        + s2 * (s1 * x2 - x1 * s2);
+    let slope = numerator / determinant;
+    if slope.is_finite() { slope } else { 0.0 }
+}
+
+fn linear_slope(times: &[f64], positions: &[f64]) -> f64 {
+    let count = times.len();
+    if count < 2 {
+        return 0.0;
+    }
+    let count_f = count as f64;
+    let mut mean_time = 0.0;
+    let mut mean_pos = 0.0;
+    for index in 0..count {
+        mean_time += times[index] / count_f;
+        mean_pos += positions[index] / count_f;
+    }
+    let mut covariance = 0.0;
+    let mut variance = 0.0;
+    for index in 0..count {
+        let dt = times[index] - mean_time;
+        covariance += dt * (positions[index] - mean_pos);
+        variance += dt * dt;
+    }
+    if variance > 0.0 && covariance.is_finite() && variance.is_finite() {
+        let slope = covariance / variance;
+        if slope.is_finite() { slope } else { 0.0 }
+    } else {
+        0.0
+    }
+}
+
 /// Resolves snap points to ascending pixel extents capped by `ctx.content`.
 ///
+/// Returns an empty `Vec` when `ctx.content <= 0.0` or non-finite.
 /// Points resolving within `1.0` px of each other merge into a single entry;
 /// the point listed later in `points` supplies the canonical id/value so
 /// overlapping entries (e.g. `Content` matching `1.0` on a short viewport)
@@ -38,6 +256,10 @@ pub fn resolve_snap_points(
     points: &[DrawerSnapPoint],
     ctx: DrawerSnapContext,
 ) -> Vec<ResolvedSnapPoint> {
+    if !ctx.content.is_finite() || ctx.content <= 0.0 {
+        return Vec::new();
+    }
+
     let fallback = [DrawerSnapPoint::Content];
     let source = if points.is_empty() { &fallback[..] } else { points };
 
@@ -46,33 +268,32 @@ pub fn resolve_snap_points(
         let Some(raw_extent) = value.resolve_extent(ctx) else {
             continue;
         };
-        let extent = if ctx.content > 0.0 && ctx.content.is_finite() {
-            raw_extent.min(ctx.content)
-        } else {
-            raw_extent
-        };
+        let extent = raw_extent.min(ctx.content);
         if extent.is_finite() && extent > 0.0 {
-            measured.push((index, value, extent));
+            let rounded_extent = round_f64(extent * 100.0) / 100.0;
+            if rounded_extent > 0.0 {
+                measured.push((index, value, rounded_extent));
+            }
         }
     }
 
-    measured.sort_by(|a, b| {
-        a.2.total_cmp(&b.2).then_with(|| a.0.cmp(&b.0))
-    });
+    measured.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
 
     let mut merged: Vec<(usize, ResolvedSnapPoint)> = Vec::with_capacity(measured.len());
-    for (index, value, extent) in measured {
+    for (index, value, rounded_extent) in measured {
         let id = value.id();
         if let Some((prev_index, prev)) = merged.last_mut() {
-            if extent - prev.extent < 1.0 {
-                prev.ids.push(id.clone());
+            if rounded_extent - prev.extent < 1.0 {
+                if !prev.ids.iter().any(|existing| existing == &id) {
+                    prev.ids.push(id.clone());
+                }
                 if index > *prev_index {
                     prev.id = id;
                     prev.value = value;
                     *prev_index = index;
                 }
-                if extent > prev.extent {
-                    prev.extent = round_f64(extent * 100.0) / 100.0;
+                if rounded_extent > prev.extent {
+                    prev.extent = rounded_extent;
                 }
                 continue;
             }
@@ -82,7 +303,7 @@ pub fn resolve_snap_points(
             ResolvedSnapPoint {
                 id: id.clone(),
                 value,
-                extent: round_f64(extent * 100.0) / 100.0,
+                extent: rounded_extent,
                 ids: vec![id],
             },
         ));
@@ -226,6 +447,9 @@ pub fn project_distance(velocity: f64, rate: f64) -> f64 {
 
 /// Picks the candidate index in ascending `candidates` that a release at
 /// `extent` (px) and `velocity` (px/ms, positive when growing) settles on.
+///
+/// Returns `None` if `candidates` is empty or `extent` is non-finite.
+/// Non-finite `velocity` is treated as `0.0`.
 pub fn choose_snap_target(
     extent: f64,
     velocity: f64,
@@ -234,13 +458,22 @@ pub fn choose_snap_target(
     min_fling_velocity: f64,
     skip_snap_points: bool,
 ) -> Option<usize> {
-    if candidates.is_empty() {
+    if candidates.is_empty() || !extent.is_finite() {
         return None;
     }
+    let velocity = if velocity.is_finite() { velocity } else { 0.0 };
+    let min_fling_velocity = if min_fling_velocity.is_finite() && min_fling_velocity >= 0.0 {
+        min_fling_velocity
+    } else {
+        0.0
+    };
     if velocity.abs() < min_fling_velocity {
         return Some(nearest_candidate_index(candidates, extent));
     }
     let projected = extent + project_distance(velocity, rate);
+    if !projected.is_finite() {
+        return Some(nearest_candidate_index(candidates, extent));
+    }
     let next_in_direction = first_candidate_beyond(candidates, extent, velocity > 0.0);
     let mut target = nearest_candidate_index(candidates, projected);
 
@@ -271,7 +504,7 @@ fn nearest_candidate_index(candidates: &[f64], value: f64) -> usize {
     let mut best_dist = (candidates[0] - value).abs();
     for (index, &candidate) in candidates.iter().enumerate().skip(1) {
         let dist = (candidate - value).abs();
-        if dist < best_dist {
+        if dist < best_dist || (!best_dist.is_finite() && dist.is_finite()) {
             best = index;
             best_dist = dist;
         }
@@ -304,42 +537,73 @@ pub struct DrawerDragReleaseInput<'a> {
     pub physics: DrawerDragPhysics,
 }
 
-/// Evaluates whether a drag release should dismiss, snap to a target snap point,
-/// or spring back to the active snap point.
+/// Evaluates whether a drag release should dismiss, report a refused dismiss
+/// attempt (`AttemptDismiss`), snap to a target snap point, or spring back.
+///
+/// Uses a unified `choose_snap_target` model across both single-snap and
+/// multi-snap drawers (`candidates = [0.0, ...snap_extents]`), scaling release
+/// velocity by `rubber_band_slope` when inside the rubber band.
 pub fn evaluate_drag_release(input: DrawerDragReleaseInput<'_>) -> DrawerReleaseDecision {
-    let physics = input.physics;
-
-    if input.resolved_snaps.len() <= 1 {
-        if !input.dismissible {
-            return DrawerReleaseDecision::SpringBack;
-        }
-        // Fast fling toward dismiss.
-        if input.velocity_px_per_ms >= physics.velocity_threshold && input.drag_offset_px > 0.0 {
-            return DrawerReleaseDecision::Dismiss;
-        }
-        // Threshold-based dismissal when not flinging back open.
-        if input.active_extent_px > 0.0
-            && input.drag_offset_px >= input.active_extent_px * physics.close_threshold
-            && input.velocity_px_per_ms > -physics.velocity_threshold
-        {
-            return DrawerReleaseDecision::Dismiss;
-        }
+    if !input.active_extent_px.is_finite() || !input.drag_offset_px.is_finite() {
         return DrawerReleaseDecision::SpringBack;
     }
 
-    let mut candidates = Vec::with_capacity(input.resolved_snaps.len() + usize::from(input.dismissible));
-    if input.dismissible {
-        candidates.push(0.0);
-    }
-    for snap in input.resolved_snaps {
-        candidates.push(snap.extent);
+    let physics = input.physics;
+    let raw_velocity = if input.velocity_px_per_ms.is_finite() {
+        input.velocity_px_per_ms
+    } else {
+        0.0
+    };
+
+    let mut candidates = Vec::with_capacity(input.resolved_snaps.len().max(1) + 1);
+    candidates.push(0.0);
+    if input.resolved_snaps.is_empty() {
+        if input.active_extent_px <= 0.0 {
+            return DrawerReleaseDecision::SpringBack;
+        }
+        candidates.push(input.active_extent_px);
+    } else {
+        for snap in input.resolved_snaps {
+            if snap.extent.is_finite() && snap.extent > 0.0 {
+                candidates.push(snap.extent);
+            }
+        }
+        if candidates.len() < 2 {
+            return DrawerReleaseDecision::SpringBack;
+        }
     }
 
-    let current_extent = (input.active_extent_px - input.drag_offset_px).max(0.0);
-    let extent_velocity = -input.velocity_px_per_ms;
+    let smallest = candidates[1];
+    let largest = candidates[candidates.len() - 1];
+    let shown_extent = (input.active_extent_px - input.drag_offset_px).max(0.0);
 
-    let Some(target_idx) = choose_snap_target(
-        current_extent,
+    let band_overshoot = if shown_extent > largest {
+        shown_extent - largest
+    } else if !input.dismissible && shown_extent < smallest {
+        smallest - shown_extent
+    } else {
+        0.0
+    };
+
+    let slope = if band_overshoot > 0.0 {
+        let raw_overshoot = rubber_band_inverse(
+            band_overshoot,
+            physics.rubber_band_dimension,
+            physics.rubber_band,
+        );
+        rubber_band_slope(
+            raw_overshoot,
+            physics.rubber_band_dimension,
+            physics.rubber_band,
+        )
+    } else {
+        1.0
+    };
+
+    let extent_velocity = -raw_velocity * slope;
+
+    let Some(candidate) = choose_snap_target(
+        shown_extent,
         extent_velocity,
         &candidates,
         physics.projection_rate,
@@ -349,19 +613,206 @@ pub fn evaluate_drag_release(input: DrawerDragReleaseInput<'_>) -> DrawerRelease
         return DrawerReleaseDecision::SpringBack;
     };
 
-    if input.dismissible && target_idx == 0 {
-        return DrawerReleaseDecision::Dismiss;
+    if input.dismissible {
+        if candidate == 0 {
+            return DrawerReleaseDecision::Dismiss;
+        }
+        if input.resolved_snaps.len() <= 1 {
+            return DrawerReleaseDecision::SpringBack;
+        }
+        let snap_index = candidate - 1;
+        return DrawerReleaseDecision::SnapTo {
+            index: snap_index,
+            point: input.resolved_snaps[snap_index].value,
+        };
     }
 
-    let snap_index = if input.dismissible {
-        target_idx - 1
+    // Non-dismissible: judge dismiss attempts against unconstrained finger travel.
+    let unconstrained_extent = if shown_extent > largest {
+        largest
+            + rubber_band_inverse(
+                shown_extent - largest,
+                physics.rubber_band_dimension,
+                physics.rubber_band,
+            )
+    } else if shown_extent < smallest {
+        smallest
+            - rubber_band_inverse(
+                smallest - shown_extent,
+                physics.rubber_band_dimension,
+                physics.rubber_band,
+            )
     } else {
-        target_idx
+        shown_extent
     };
 
+    let would_dismiss = choose_snap_target(
+        unconstrained_extent,
+        -raw_velocity,
+        &candidates,
+        physics.projection_rate,
+        physics.velocity_threshold,
+        physics.skip_snap_points,
+    ) == Some(0);
+
+    if would_dismiss {
+        return DrawerReleaseDecision::AttemptDismiss;
+    }
+
+    if input.resolved_snaps.len() <= 1 {
+        return DrawerReleaseDecision::SpringBack;
+    }
+
+    let snap_index = candidate.saturating_sub(1);
     DrawerReleaseDecision::SnapTo {
         index: snap_index,
         point: input.resolved_snaps[snap_index].value,
+    }
+}
+
+/// Composed overlay lifecycle state for a drawer primitive, aligned with
+/// `foundation::overlay` (`Presence`, `FocusScope`, `FocusGuards`,
+/// `DismissLayer`, `NestedOverlayState`, and `PortalHost`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrawerLifecycle {
+    portal_host: PortalHost,
+    presence: Presence,
+    focus_scope: FocusScope<String>,
+    focus_guards: FocusGuards<String>,
+    dismiss_layer: DismissLayer<String>,
+    nested_state: NestedOverlayState,
+}
+
+impl DrawerLifecycle {
+    pub fn new(
+        relationships: &DrawerRelationships,
+        open: bool,
+        modal: bool,
+        dismissible: bool,
+        nested: bool,
+    ) -> Self {
+        let mut focus_scope = FocusScope::new(relationships.content_id().to_owned())
+            .with_trap_focus(modal)
+            .with_loop_focus(true);
+        focus_scope.capture_restore_target(Some(relationships.trigger_id().to_owned()));
+        focus_scope.set_autofocus_enabled(true);
+
+        let mut dismiss_layer =
+            DismissLayer::new(relationships.content_id().to_owned()).with_modal(modal);
+        dismiss_layer.set_escape_dismiss(dismissible);
+        dismiss_layer.set_pointer_down_outside_dismiss(modal && dismissible);
+        dismiss_layer.set_focus_outside_dismiss(false);
+
+        Self {
+            portal_host: PortalHost::default_host(),
+            presence: Presence::new(open).with_retained_mount(true),
+            focus_scope,
+            focus_guards: FocusGuards::new(
+                relationships.focus_guard_before_id().to_owned(),
+                relationships.focus_guard_after_id().to_owned(),
+            ),
+            dismiss_layer,
+            nested_state: NestedOverlayState::new(nested),
+        }
+    }
+
+    pub fn with_portal_host(mut self, portal_host: PortalHost) -> Self {
+        self.portal_host = portal_host;
+        self
+    }
+
+    pub fn set_portal_host(&mut self, portal_host: PortalHost) {
+        self.portal_host = portal_host;
+    }
+
+    pub const fn portal_host(&self) -> &PortalHost {
+        &self.portal_host
+    }
+
+    pub const fn presence(&self) -> &Presence {
+        &self.presence
+    }
+
+    pub fn presence_mut(&mut self) -> &mut Presence {
+        &mut self.presence
+    }
+
+    pub const fn focus_scope(&self) -> &FocusScope<String> {
+        &self.focus_scope
+    }
+
+    pub fn focus_scope_mut(&mut self) -> &mut FocusScope<String> {
+        &mut self.focus_scope
+    }
+
+    pub const fn focus_guards(&self) -> &FocusGuards<String> {
+        &self.focus_guards
+    }
+
+    pub fn focus_guards_mut(&mut self) -> &mut FocusGuards<String> {
+        &mut self.focus_guards
+    }
+
+    pub fn focus_guard_before_id(&self) -> &str {
+        self.focus_guards.before().as_str()
+    }
+
+    pub fn focus_guard_after_id(&self) -> &str {
+        self.focus_guards.after().as_str()
+    }
+
+    pub const fn dismiss_layer(&self) -> &DismissLayer<String> {
+        &self.dismiss_layer
+    }
+
+    pub fn dismiss_layer_mut(&mut self) -> &mut DismissLayer<String> {
+        &mut self.dismiss_layer
+    }
+
+    pub const fn nested_state(&self) -> &NestedOverlayState {
+        &self.nested_state
+    }
+
+    pub fn nested_state_mut(&mut self) -> &mut NestedOverlayState {
+        &mut self.nested_state
+    }
+
+    pub fn set_nested_state(&mut self, nested_state: NestedOverlayState) {
+        self.nested_state = nested_state;
+    }
+
+    pub fn set_content_id(&mut self, content_id: impl Into<String>) {
+        let id = content_id.into();
+        self.focus_scope.set_root(id.clone());
+        self.dismiss_layer.set_id(id);
+    }
+
+    pub fn set_trigger_id(&mut self, trigger_id: impl Into<String>) {
+        self.focus_scope
+            .capture_restore_target(Some(trigger_id.into()));
+    }
+
+    pub fn register_branch(&mut self, branch: impl Into<String>) -> bool {
+        let branch = branch.into();
+        let focus_registered = self.focus_scope.register_branch(branch.clone());
+        let dismiss_registered = self.dismiss_layer.register_branch(branch);
+        focus_registered && dismiss_registered
+    }
+
+    pub fn unregister_branch(&mut self, branch: &str) -> bool {
+        let branch_str = branch.to_string();
+        let focus_unregistered = self.focus_scope.unregister_branch(&branch_str);
+        let dismiss_unregistered = self.dismiss_layer.unregister_branch(&branch_str);
+        focus_unregistered || dismiss_unregistered
+    }
+
+    pub(crate) fn sync_policies(&mut self, modal: bool, dismissible: bool) {
+        self.focus_scope.set_trap_focus(modal);
+        self.focus_scope.set_loop_focus(true);
+        self.dismiss_layer.set_modal(modal);
+        self.dismiss_layer.set_escape_dismiss(dismissible);
+        self.dismiss_layer
+            .set_pointer_down_outside_dismiss(modal && dismissible);
     }
 }
 
@@ -457,13 +908,11 @@ impl DrawerDef {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawerState {
     relationships: DrawerRelationships,
-    portal_host: PortalHost,
+    lifecycle: DrawerLifecycle,
     open: bool,
     direction: DrawerDirection,
     mode: DrawerMode,
     dismissible: bool,
-    nested: bool,
-    nested_open_count: usize,
     should_scale_background: bool,
     dragging: bool,
     drag_offset_px: f64,
@@ -479,20 +928,26 @@ pub struct DrawerState {
 
 impl DrawerState {
     pub fn new(scope: ScopeHandle, def: DrawerDef, open: bool) -> Self {
+        let relationships = DrawerRelationships::new(scope);
         let active_snap_point = if open {
             Some(def.effective_default_snap())
         } else {
             None
         };
-        Self {
-            relationships: DrawerRelationships::new(scope),
-            portal_host: PortalHost::default_host(),
+        let lifecycle = DrawerLifecycle::new(
+            &relationships,
+            open,
+            def.mode.is_modal(),
+            def.dismissible,
+            def.nested,
+        );
+        let mut state = Self {
+            relationships,
+            lifecycle,
             open,
             direction: def.direction,
             mode: def.mode,
             dismissible: def.dismissible,
-            nested: def.nested,
-            nested_open_count: 0,
             should_scale_background: def.should_scale_background,
             dragging: false,
             drag_offset_px: 0.0,
@@ -504,24 +959,117 @@ impl DrawerState {
             physics: def.physics,
             last_open_reason: None,
             last_snap_reason: None,
-        }
+        };
+        state.sync_lifecycle_policies();
+        state
     }
 
     pub const fn parts() -> &'static [DrawerPart] {
         &DRAWER_PARTS
     }
 
+    pub const fn lifecycle(&self) -> &DrawerLifecycle {
+        &self.lifecycle
+    }
+
+    pub fn lifecycle_mut(&mut self) -> &mut DrawerLifecycle {
+        &mut self.lifecycle
+    }
+
+    pub const fn presence(&self) -> &Presence {
+        self.lifecycle.presence()
+    }
+
+    pub fn presence_mut(&mut self) -> &mut Presence {
+        self.lifecycle.presence_mut()
+    }
+
+    pub const fn focus_scope(&self) -> &FocusScope<String> {
+        self.lifecycle.focus_scope()
+    }
+
+    pub fn focus_scope_mut(&mut self) -> &mut FocusScope<String> {
+        self.lifecycle.focus_scope_mut()
+    }
+
+    pub const fn focus_guards(&self) -> &FocusGuards<String> {
+        self.lifecycle.focus_guards()
+    }
+
+    pub fn focus_guards_mut(&mut self) -> &mut FocusGuards<String> {
+        self.lifecycle.focus_guards_mut()
+    }
+
+    pub fn focus_guard_before_id(&self) -> &str {
+        self.lifecycle.focus_guard_before_id()
+    }
+
+    pub fn focus_guard_after_id(&self) -> &str {
+        self.lifecycle.focus_guard_after_id()
+    }
+
+    pub const fn dismiss_layer(&self) -> &DismissLayer<String> {
+        self.lifecycle.dismiss_layer()
+    }
+
+    pub fn dismiss_layer_mut(&mut self) -> &mut DismissLayer<String> {
+        self.lifecycle.dismiss_layer_mut()
+    }
+
+    pub const fn nested_state(&self) -> &NestedOverlayState {
+        self.lifecycle.nested_state()
+    }
+
+    pub fn nested_state_mut(&mut self) -> &mut NestedOverlayState {
+        self.lifecycle.nested_state_mut()
+    }
+
+    pub fn with_nested_state(mut self, nested_state: NestedOverlayState) -> Self {
+        self.lifecycle.set_nested_state(nested_state);
+        self
+    }
+
+    pub fn set_nested_state(&mut self, nested_state: NestedOverlayState) {
+        self.lifecycle.set_nested_state(nested_state);
+    }
+
     pub fn with_portal_host(mut self, portal_host: PortalHost) -> Self {
-        self.portal_host = portal_host;
+        self.lifecycle = self.lifecycle.with_portal_host(portal_host);
         self
     }
 
     pub fn set_portal_host(&mut self, portal_host: PortalHost) {
-        self.portal_host = portal_host;
+        self.lifecycle.set_portal_host(portal_host);
     }
 
     pub const fn portal_host(&self) -> &PortalHost {
-        &self.portal_host
+        self.lifecycle.portal_host()
+    }
+
+    pub fn with_content_id(mut self, content_id: impl Into<String>) -> Self {
+        let content_id = content_id.into();
+        self.lifecycle.set_content_id(content_id.clone());
+        self.relationships = self.relationships.with_content_id(content_id);
+        self
+    }
+
+    pub fn set_content_id(&mut self, content_id: impl Into<String>) {
+        let content_id = content_id.into();
+        self.lifecycle.set_content_id(content_id.clone());
+        self.relationships.set_content_id(content_id);
+    }
+
+    pub fn with_trigger_id(mut self, trigger_id: impl Into<String>) -> Self {
+        let trigger_id = trigger_id.into();
+        self.lifecycle.set_trigger_id(trigger_id.clone());
+        self.relationships = self.relationships.with_trigger_id(trigger_id);
+        self
+    }
+
+    pub fn set_trigger_id(&mut self, trigger_id: impl Into<String>) {
+        let trigger_id = trigger_id.into();
+        self.lifecycle.set_trigger_id(trigger_id.clone());
+        self.relationships.set_trigger_id(trigger_id);
     }
 
     pub const fn relationships(&self) -> &DrawerRelationships {
@@ -558,6 +1106,7 @@ impl DrawerState {
 
     pub fn set_mode(&mut self, mode: DrawerMode) {
         self.mode = mode;
+        self.sync_lifecycle_policies();
     }
 
     pub const fn is_dismissible(&self) -> bool {
@@ -566,26 +1115,30 @@ impl DrawerState {
 
     pub fn set_dismissible(&mut self, dismissible: bool) {
         self.dismissible = dismissible;
+        self.sync_lifecycle_policies();
     }
 
     pub const fn is_nested(&self) -> bool {
-        self.nested
+        self.lifecycle.nested_state().is_nested()
     }
 
     pub fn set_nested(&mut self, nested: bool) {
-        self.nested = nested;
+        self.lifecycle.nested_state_mut().set_nested(nested);
     }
 
     pub const fn nested_open_count(&self) -> usize {
-        self.nested_open_count
+        self.lifecycle.nested_state().nested_open_drawer_count()
     }
 
+    /// Updates the descendant open-drawer count. Ignored while the drawer is closed.
     pub fn set_nested_open_count(&mut self, count: usize) {
-        self.nested_open_count = count;
+        self.lifecycle
+            .nested_state_mut()
+            .on_nested_drawer_open(count, self.open);
     }
 
     pub const fn has_nested_open(&self) -> bool {
-        self.nested_open_count > 0
+        self.lifecycle.nested_state().has_nested_open()
     }
 
     pub const fn should_scale_background(&self) -> bool {
@@ -622,6 +1175,7 @@ impl DrawerState {
 
     pub fn set_modal_above(&mut self, modal_above: Option<DrawerSnapPoint>) {
         self.modal_above = modal_above;
+        self.sync_lifecycle_policies();
     }
 
     pub const fn physics(&self) -> &DrawerDragPhysics {
@@ -730,11 +1284,64 @@ impl DrawerState {
     /// Resolves configured snap points against measured viewport/content geometry.
     pub fn resolve_snaps(&mut self, ctx: DrawerSnapContext) -> &[ResolvedSnapPoint] {
         self.resolved_snap_points = resolve_snap_points(&self.snap_points, ctx);
+        self.sync_lifecycle_policies();
         &self.resolved_snap_points
+    }
+
+    /// Dynamically updates configured snap points, re-resolves them against `ctx`,
+    /// and reconciles `active_snap_point` when the previously active point is no
+    /// longer present (falling back to `default_snap_point` if retained, else the
+    /// first available snap point). Returns `true` if `active_snap_point` changed.
+    pub fn set_snap_points(
+        &mut self,
+        snaps: Vec<DrawerSnapPoint>,
+        ctx: DrawerSnapContext,
+    ) -> bool {
+        self.snap_points = snaps;
+        self.resolved_snap_points = resolve_snap_points(&self.snap_points, ctx);
+
+        let mut changed = false;
+        if let Some(current) = self.active_snap_point {
+            if !self.is_snap_retained(&current) {
+                let fallback = match self.default_snap_point {
+                    Some(default_pt) if self.is_snap_retained(&default_pt) => default_pt,
+                    _ => self
+                        .resolved_snap_points
+                        .first()
+                        .map(|entry| entry.value)
+                        .or_else(|| self.snap_points.first().copied())
+                        .unwrap_or(DrawerSnapPoint::Content),
+                };
+                if !current.same_value(&fallback) {
+                    self.active_snap_point = Some(fallback);
+                    self.last_snap_reason = Some(DrawerSnapPointChangeReason::ContentResize);
+                    changed = true;
+                }
+            }
+        }
+
+        self.sync_lifecycle_policies();
+        changed
+    }
+
+    fn is_snap_retained(&self, point: &DrawerSnapPoint) -> bool {
+        if !self.resolved_snap_points.is_empty() {
+            return find_snap_index(&self.resolved_snap_points, Some(point)).is_some();
+        }
+        let fallback = [DrawerSnapPoint::Content];
+        let points = if self.snap_points.is_empty() {
+            &fallback[..]
+        } else {
+            &self.snap_points[..]
+        };
+        points.iter().any(|entry| entry.same_value(point))
     }
 
     /// Opens or closes the drawer. Respects `dismissible` for user-initiated
     /// dismissal reasons (`EscapeKey`, `OutsidePress`, `Swipe`).
+    ///
+    /// Closing resets descendant nested counts via `NestedOverlayState::reset_nested_counts`
+    /// and restores `active_snap_point` to `default_snap_point` (or first snap point) on reopen.
     pub fn set_open(&mut self, open: bool, reason: DrawerOpenChangeReason) -> bool {
         if self.open == open {
             return false;
@@ -754,11 +1361,14 @@ impl DrawerState {
         self.last_open_reason = Some(reason);
         self.dragging = false;
         self.drag_offset_px = 0.0;
+        self.lifecycle.presence_mut().sync(open);
         if open && self.active_snap_point.is_none() {
             self.active_snap_point = Some(self.default_snap());
         } else if !open {
+            self.lifecycle.nested_state_mut().reset_nested_counts();
             self.active_snap_point = None;
         }
+        self.sync_lifecycle_policies();
         true
     }
 
@@ -777,7 +1387,35 @@ impl DrawerState {
         }
         self.active_snap_point = Some(point);
         self.last_snap_reason = Some(reason);
+        self.sync_lifecycle_policies();
         true
+    }
+
+    /// Steps the active snap point down by one level for back navigation
+    /// (emitting [`DrawerSnapPointChangeReason::Back`]).
+    ///
+    /// Returns `None` when closed or already at the smallest snap point
+    /// (indicating the back action should dismiss the drawer instead).
+    pub fn step_down_for_back(&mut self) -> Option<DrawerSnapPoint> {
+        if !self.open {
+            return None;
+        }
+        let index = self.active_snap_index()?;
+        if index == 0 {
+            return None;
+        }
+        let target_index = index - 1;
+        let next_point = if !self.resolved_snap_points.is_empty() {
+            self.resolved_snap_points
+                .get(target_index)
+                .map(|entry| entry.value)
+        } else if !self.snap_points.is_empty() {
+            self.snap_points.get(target_index).copied()
+        } else {
+            None
+        }?;
+        self.set_snap_point(next_point, DrawerSnapPointChangeReason::Back);
+        Some(next_point)
     }
 
     /// Steps the active snap point using a handle action.
@@ -838,11 +1476,12 @@ impl DrawerState {
                 raw_dismiss_offset_px
             } else {
                 let overshoot = expand_distance - room_to_expand;
-                -(room_to_expand + rubber_band(
-                    overshoot,
-                    self.physics.rubber_band_dimension,
-                    self.physics.rubber_band,
-                ))
+                -(room_to_expand
+                    + rubber_band(
+                        overshoot,
+                        self.physics.rubber_band_dimension,
+                        self.physics.rubber_band,
+                    ))
             }
         } else if !self.dismissible {
             let min_extent = self
@@ -893,6 +1532,12 @@ impl DrawerState {
             DrawerReleaseDecision::Dismiss => {
                 self.set_open(false, DrawerOpenChangeReason::Swipe);
             }
+            DrawerReleaseDecision::AttemptDismiss => {
+                if let Some(first) = self.resolved_snap_points.first() {
+                    let first_point = first.value;
+                    self.set_snap_point(first_point, DrawerSnapPointChangeReason::Swipe);
+                }
+            }
             DrawerReleaseDecision::SnapTo { point, .. } => {
                 self.set_snap_point(point, DrawerSnapPointChangeReason::Swipe);
             }
@@ -907,6 +1552,11 @@ impl DrawerState {
         self.drag_offset_px = 0.0;
     }
 
+    fn sync_lifecycle_policies(&mut self) {
+        let modal = self.is_modal();
+        self.lifecycle.sync_policies(modal, self.dismissible);
+    }
+
     fn active_extent_px(&self) -> f64 {
         if let Some(index) = self.active_snap_index() {
             if let Some(entry) = self.resolved_snap_points.get(index) {
@@ -919,104 +1569,141 @@ impl DrawerState {
             .unwrap_or(0.0)
     }
 
-    pub fn root(&self) -> DrawerRootAttributes {
-        DrawerRootAttributes {
-            id: self.relationships.root_id().to_owned(),
-            data_state: self.data_state(),
-            data_drawer_direction: self.direction.as_str(),
+    fn outlet_progress_and_expand(&self) -> (f64, f64) {
+        if !self.open {
+            return (0.0, 0.0);
         }
+        let active_extent = self.active_extent_px();
+        let max_extent = self
+            .resolved_snap_points
+            .last()
+            .map(|entry| entry.extent)
+            .unwrap_or(active_extent);
+        let min_extent = self
+            .resolved_snap_points
+            .first()
+            .map(|entry| entry.extent)
+            .unwrap_or(active_extent);
+
+        if !max_extent.is_finite() || max_extent <= 0.0 {
+            return (1.0, 1.0);
+        }
+
+        let current_extent = (active_extent - self.drag_offset_px).max(0.0);
+        let progress = (current_extent / max_extent).clamp(0.0, 1.0);
+        let expand = if max_extent > min_extent {
+            ((current_extent - min_extent) / (max_extent - min_extent)).clamp(0.0, 1.0)
+        } else {
+            progress
+        };
+        (progress, expand)
+    }
+
+    pub fn root(&self) -> DrawerRootAttributes {
+        DrawerRootAttributes::new(
+            self.relationships.root_id().to_owned(),
+            self.data_state(),
+            self.direction.as_str(),
+        )
     }
 
     pub fn trigger(&self) -> DrawerTriggerAttributes {
-        DrawerTriggerAttributes {
-            id: self.relationships.trigger_id().to_owned(),
-            target_content_id: self.relationships.content_id().to_owned(),
-            aria_controls: if self.open {
+        DrawerTriggerAttributes::new(
+            self.relationships.trigger_id().to_owned(),
+            self.relationships.content_id().to_owned(),
+            if self.open {
                 Some(self.relationships.content_id().to_owned())
             } else {
                 None
             },
-            aria_expanded: self.open,
-            disabled: false,
-            data_state: self.data_state(),
-            open_request: DrawerStateRequest::Open,
-        }
+            self.open,
+            false,
+            self.data_state(),
+            DrawerStateRequest::Open,
+        )
     }
 
     pub fn portal(&self) -> DrawerPortalAttributes {
-        DrawerPortalAttributes {
-            host: self.portal_host.clone(),
-        }
+        DrawerPortalAttributes::new(self.lifecycle.portal_host().clone())
     }
 
     pub fn overlay(&self) -> DrawerOverlayAttributes {
-        DrawerOverlayAttributes {
-            id: self.relationships.overlay_id().to_owned(),
-            role: "presentation",
-            data_state: self.data_state(),
-            data_drawer_direction: self.direction.as_str(),
-            data_side: self.direction.as_str(),
-            data_dragging: data_presence_attr(self.dragging),
-            data_nested: data_presence_attr(self.nested),
-            data_nested_open: data_presence_attr(self.has_nested_open()),
-            data_interactive: data_presence_attr(self.is_interactive()),
-        }
+        DrawerOverlayAttributes::new(
+            self.relationships.overlay_id().to_owned(),
+            "presentation",
+            self.data_state(),
+            self.direction.as_str(),
+            self.direction.as_str(),
+        )
+        .with_dragging(self.dragging)
+        .with_nested(self.is_nested())
+        .with_nested_open(self.has_nested_open())
+        .with_interactive(self.is_interactive())
     }
 
     pub fn content(&self) -> DrawerContentAttributes {
-        DrawerContentAttributes {
-            id: self.relationships.content_id().to_owned(),
-            role: "dialog",
-            aria_modal: self.is_modal(),
-            aria_labelledby: self.relationships.title_id().to_owned(),
-            aria_describedby: self.relationships.description_id().to_owned(),
-            data_state: self.data_state(),
-            data_drawer_direction: self.direction.as_str(),
-            data_side: self.direction.as_str(),
-            data_dragging: data_presence_attr(self.dragging),
-            data_snap_point: self.active_snap_point.map(|point| point.id()),
-            data_expanded: data_presence_attr(self.is_expanded()),
-            data_interactive: data_presence_attr(self.is_interactive()),
-            data_nested: data_presence_attr(self.nested),
-            data_nested_open: data_presence_attr(self.has_nested_open()),
-        }
+        DrawerContentAttributes::new(
+            self.relationships.content_id().to_owned(),
+            "dialog",
+            self.is_modal(),
+            self.relationships.title_id().to_owned(),
+            self.relationships.description_id().to_owned(),
+            self.data_state(),
+            self.direction.as_str(),
+            self.direction.as_str(),
+        )
+        .with_dragging(self.dragging)
+        .with_snap_point(self.active_snap_point.map(|point| point.id()))
+        .with_expanded(self.is_expanded())
+        .with_interactive(self.is_interactive())
+        .with_nested(self.is_nested())
+        .with_nested_open(self.has_nested_open())
     }
 
     pub fn handle(&self) -> DrawerHandleAttributes {
-        DrawerHandleAttributes {
-            id: self.relationships.handle_id().to_owned(),
-            button_type: "button",
-            aria_controls: if self.open {
+        DrawerHandleAttributes::new(
+            self.relationships.handle_id().to_owned(),
+            "button",
+            if self.open {
                 Some(self.relationships.content_id().to_owned())
             } else {
                 None
             },
-            data_snap_point: self.active_snap_point.map(|point| point.id()),
-            data_expanded: data_presence_attr(self.is_expanded()),
-            data_dragging: data_presence_attr(self.dragging),
-            can_expand: self.can_expand(),
-            can_collapse: self.can_collapse(),
-        }
+            self.can_expand(),
+            self.can_collapse(),
+        )
+        .with_snap_point(self.active_snap_point.map(|point| point.id()))
+        .with_expanded(self.is_expanded())
+        .with_dragging(self.dragging)
     }
 
     pub fn title(&self) -> DrawerTitleAttributes {
-        DrawerTitleAttributes {
-            id: self.relationships.title_id().to_owned(),
-        }
+        DrawerTitleAttributes::new(self.relationships.title_id().to_owned())
     }
 
     pub fn description(&self) -> DrawerDescriptionAttributes {
-        DrawerDescriptionAttributes {
-            id: self.relationships.description_id().to_owned(),
-        }
+        DrawerDescriptionAttributes::new(self.relationships.description_id().to_owned())
     }
 
     pub fn close(&self) -> DrawerCloseAttributes {
-        DrawerCloseAttributes {
-            id: self.relationships.close_id().to_owned(),
-            disabled: false,
-            data_state: self.data_state(),
-            close_request: DrawerStateRequest::Close,
-        }
+        DrawerCloseAttributes::new(
+            self.relationships.close_id().to_owned(),
+            false,
+            self.data_state(),
+            DrawerStateRequest::Close,
+        )
+    }
+
+    pub fn outlet(&self, rel: &DrawerRelationships) -> DrawerOutletAttributes {
+        let (progress, expand) = self.outlet_progress_and_expand();
+        DrawerOutletAttributes::new(
+            rel.outlet_id().to_owned(),
+            self.data_state(),
+            data_presence_attr(self.open),
+            data_presence_attr(self.has_nested_open()),
+            self.should_scale_background,
+            progress,
+            expand,
+        )
     }
 }

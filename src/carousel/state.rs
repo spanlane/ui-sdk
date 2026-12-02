@@ -1,22 +1,31 @@
 use alloc::{format, string::String, vec, vec::Vec};
 
-use crate::foundation::shared::Direction;
+use crate::{
+    foundation::shared::Direction,
+    kernel::{KeyModifiers, NavKey},
+};
 
 use super::{
     attrs::{
         CarouselContentAttrs, CarouselIndicatorAttrs, CarouselIndicatorGroupAttrs,
-        CarouselItemAttrs, CarouselRootAttrs, CarouselStepAttrs, CarouselViewportAttrs,
+        CarouselItemAttrs, CarouselPlayToggleAttrs, CarouselRootAttrs, CarouselStepAttrs,
+        CarouselViewportAttrs,
     },
     relationships::CarouselRelationships,
     types::{
         CAROUSEL_PARTS, CarouselAlign, CarouselChangeReason, CarouselKeyIntent, CarouselOptions,
-        CarouselOrientation, CarouselPage, CarouselPart, CarouselSlideBox, CarouselSlidesPerMove,
+        CarouselOrientation, CarouselPage, CarouselPart, CarouselPauseCause,
+        CarouselPlayingChangeReason, CarouselSlideBox, CarouselSlidesPerMove,
     },
 };
 
 /// Pages closer than this distance (in axis pixels) share one scroll position
 /// and merge into a single page.
 const MERGE_DISTANCE: f64 = 1.0;
+
+/// Internal pause-mask bit used by legacy `SetPaused(true)` callers without
+/// conflating with a specific [`CarouselPauseCause`].
+const MANUAL_PAUSE_BIT: u8 = 1 << 5;
 
 #[inline]
 const fn abs_f64(x: f64) -> f64 {
@@ -223,11 +232,21 @@ pub enum CarouselAction {
     KeyDown {
         intent: CarouselKeyIntent,
     },
+    IndicatorKeyDown {
+        intent: CarouselKeyIntent,
+    },
     SetSlideCount(usize),
     SetOptions(CarouselOptions),
     SetPlaying(bool),
+    SetPlayingWithReason {
+        playing: bool,
+        reason: CarouselPlayingChangeReason,
+    },
     TogglePlaying,
+    FocusIn,
     SetPaused(bool),
+    AddPauseCause(CarouselPauseCause),
+    RemovePauseCause(CarouselPauseCause),
     SetDragging(bool),
 }
 
@@ -239,29 +258,37 @@ pub struct CarouselTransition {
     pub active_index: usize,
     pub reason: Option<CarouselChangeReason>,
     pub playing_changed: bool,
+    pub playing_reason: Option<CarouselPlayingChangeReason>,
 }
 
 impl CarouselTransition {
-    const fn unchanged(active_index: usize) -> Self {
+    pub const fn unchanged(active_index: usize) -> Self {
         Self {
             changed: false,
             previous_index: active_index,
             active_index,
             reason: None,
             playing_changed: false,
+            playing_reason: None,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CarouselState {
     pub active_index: usize,
     pub slide_count: usize,
     pub options: CarouselOptions,
     pub playing: bool,
-    pub paused: bool,
     pub dragging: bool,
+    pub pages: Vec<CarouselPage>,
+    pub slide_boxes: Vec<CarouselSlideBox>,
+    pub viewport_size: Option<f64>,
+    pub max_scroll: Option<f64>,
+    pub focused_slide: Option<usize>,
+    pause_causes: u8,
+    padding_start: f64,
 }
 
 impl Default for CarouselState {
@@ -280,8 +307,14 @@ impl CarouselState {
             slide_count,
             options,
             playing,
-            paused: false,
             dragging: false,
+            pages: Vec::new(),
+            slide_boxes: Vec::new(),
+            viewport_size: None,
+            max_scroll: None,
+            focused_slide: None,
+            pause_causes: 0,
+            padding_start: 0.0,
         }
     }
 
@@ -299,13 +332,23 @@ impl CarouselState {
         self
     }
 
-    pub const fn with_paused(mut self, paused: bool) -> Self {
-        self.paused = paused;
+    pub fn with_paused(mut self, paused: bool) -> Self {
+        self.set_paused(paused);
         self
     }
 
-    pub const fn with_dragging(mut self, dragging: bool) -> Self {
-        self.dragging = dragging;
+    pub fn with_pause_cause(mut self, cause: CarouselPauseCause) -> Self {
+        self.add_pause_cause(cause);
+        self
+    }
+
+    pub fn with_dragging(mut self, dragging: bool) -> Self {
+        self.set_dragging(dragging);
+        self
+    }
+
+    pub fn with_focused_slide(mut self, slide: Option<usize>) -> Self {
+        self.focused_slide = slide;
         self
     }
 
@@ -321,8 +364,12 @@ impl CarouselState {
         self.slide_count
     }
 
-    pub const fn snap_count(&self) -> usize {
-        compute_snap_count(self.slide_count, self.options.slides_per_move)
+    pub fn snap_count(&self) -> usize {
+        if !self.pages.is_empty() {
+            self.pages.len()
+        } else {
+            compute_snap_count(self.slide_count, self.options.slides_per_move)
+        }
     }
 
     pub const fn options(&self) -> &CarouselOptions {
@@ -342,7 +389,15 @@ impl CarouselState {
     }
 
     pub const fn is_paused(&self) -> bool {
-        self.paused
+        self.pause_causes != 0
+    }
+
+    pub const fn has_pause_cause(&self, cause: CarouselPauseCause) -> bool {
+        (self.pause_causes & cause.bit()) != 0
+    }
+
+    pub const fn pause_cause_mask(&self) -> u8 {
+        self.pause_causes
     }
 
     pub const fn is_dragging(&self) -> bool {
@@ -353,9 +408,135 @@ impl CarouselState {
         self.options.disabled
     }
 
+    pub fn has_measured_layout(&self) -> bool {
+        !self.pages.is_empty()
+    }
+
+    pub fn pages(&self) -> &[CarouselPage] {
+        &self.pages
+    }
+
+    pub fn slide_boxes(&self) -> &[CarouselSlideBox] {
+        &self.slide_boxes
+    }
+
+    pub const fn viewport_size(&self) -> Option<f64> {
+        self.viewport_size
+    }
+
+    pub const fn max_scroll(&self) -> Option<f64> {
+        self.max_scroll
+    }
+
+    pub const fn focused_slide(&self) -> Option<usize> {
+        self.focused_slide
+    }
+
+    /// Stores a measured slide layout and computes resting pages using
+    /// `self.options.align` and `self.options.slides_per_move`, clamping
+    /// `active_index` to the resulting page count.
+    pub fn set_layout(
+        &mut self,
+        slide_boxes: Vec<CarouselSlideBox>,
+        viewport_size: f64,
+        padding_start: f64,
+        max_scroll: f64,
+    ) -> CarouselTransition {
+        let previous_index = self.active_index;
+        let was_playing = self.playing;
+        let viewport_size = if viewport_size.is_finite() && viewport_size > 0.0 {
+            viewport_size
+        } else {
+            0.0
+        };
+        let padding_start = if padding_start.is_finite() && padding_start > 0.0 {
+            padding_start
+        } else {
+            0.0
+        };
+        let max_scroll = if max_scroll.is_finite() && max_scroll > 0.0 {
+            max_scroll
+        } else {
+            0.0
+        };
+        let snapport = (viewport_size - padding_start).max(0.0);
+
+        self.slide_count = slide_boxes.len();
+        self.pages = carousel_pages(
+            &slide_boxes,
+            snapport,
+            padding_start,
+            max_scroll,
+            self.options.align,
+            self.options.slides_per_move,
+        );
+        self.slide_boxes = slide_boxes;
+        self.viewport_size = Some(viewport_size);
+        self.max_scroll = Some(max_scroll);
+        self.padding_start = padding_start;
+
+        let count = self.snap_count();
+        self.active_index = clamp_snap_index(self.active_index, count);
+        if self.focused_slide.is_some_and(|i| i >= self.slide_count) {
+            self.focused_slide = None;
+        }
+        if count <= 1 {
+            self.playing = false;
+        }
+
+        let changed = self.active_index != previous_index;
+        let playing_changed = self.playing != was_playing;
+        CarouselTransition {
+            changed,
+            previous_index,
+            active_index: self.active_index,
+            reason: changed.then_some(CarouselChangeReason::ContentResize),
+            playing_changed,
+            playing_reason: playing_changed.then_some(CarouselPlayingChangeReason::Imperative),
+        }
+    }
+
+    /// Clears any measured layout and falls back to uniform slide math.
+    pub fn clear_layout(&mut self) {
+        self.pages.clear();
+        self.slide_boxes.clear();
+        self.viewport_size = None;
+        self.max_scroll = None;
+        self.padding_start = 0.0;
+        let count = self.snap_count();
+        self.active_index = clamp_snap_index(self.active_index, count);
+        if count <= 1 {
+            self.playing = false;
+        }
+    }
+
+    /// Records the slide currently holding focus so it remains exempt from
+    /// `inert` and `aria-hidden="true"` until focus leaves it.
+    pub fn set_focused_slide(&mut self, slide: Option<usize>) {
+        self.focused_slide = slide;
+    }
+
     /// Returns the normalized `[0.0..=1.0]` scroll snap positions for every
     /// snap point in the carousel.
     pub fn scroll_snap_list(&self) -> Vec<f64> {
+        if !self.pages.is_empty() {
+            let count = self.pages.len();
+            if count == 1 {
+                return vec![0.0];
+            }
+            if let Some(max_scroll) = self.max_scroll {
+                if max_scroll > 0.0 {
+                    return self
+                        .pages
+                        .iter()
+                        .map(|page| clamp_f64(page.position / max_scroll, 0.0, 1.0))
+                        .collect();
+                }
+            }
+            let denom = (count - 1) as f64;
+            return (0..count).map(|i| (i as f64) / denom).collect();
+        }
+
         let count = self.snap_count();
         match count {
             0 => Vec::new(),
@@ -367,7 +548,7 @@ impl CarouselState {
         }
     }
 
-    pub const fn can_scroll_prev(&self) -> bool {
+    pub fn can_scroll_prev(&self) -> bool {
         let count = self.snap_count();
         if self.options.disabled || count <= 1 {
             return false;
@@ -375,7 +556,7 @@ impl CarouselState {
         self.options.loop_slides || self.active_index > 0
     }
 
-    pub const fn can_scroll_next(&self) -> bool {
+    pub fn can_scroll_next(&self) -> bool {
         let count = self.snap_count();
         if self.options.disabled || count <= 1 {
             return false;
@@ -389,36 +570,149 @@ impl CarouselState {
         if count <= 1 {
             return 0.0;
         }
+        if !self.pages.is_empty() {
+            if let (Some(page), Some(max_scroll)) =
+                (self.pages.get(self.active_index), self.max_scroll)
+            {
+                if max_scroll > 0.0 {
+                    return clamp_f64(page.position / max_scroll, 0.0, 1.0);
+                }
+            }
+        }
         clamp_f64((self.active_index as f64) / ((count - 1) as f64), 0.0, 1.0)
+    }
+
+    /// Returns the zero-based slide indices belonging to `page_index`, using
+    /// measured `pages` when present or uniform `slides_per_move` grouping.
+    pub fn page_slides(&self, page_index: usize) -> Vec<usize> {
+        if !self.pages.is_empty() {
+            return self
+                .pages
+                .get(page_index)
+                .map(|page| page.slides.clone())
+                .unwrap_or_default();
+        }
+        if self.slide_count == 0 {
+            return Vec::new();
+        }
+        let step = self.options.slides_per_move.fixed_step().unwrap_or(1);
+        let start = page_index.saturating_mul(step);
+        if start >= self.slide_count {
+            return Vec::new();
+        }
+        let end = (start + step).min(self.slide_count);
+        (start..end).collect()
+    }
+
+    /// Returns the `(x_px, y_px)` track translation in pixels when a measured
+    /// layout is present, or `None` when operating in uniform fallback mode.
+    pub fn track_translate_px(&self) -> Option<(f64, f64)> {
+        if self.pages.is_empty() {
+            return None;
+        }
+        let pos = self
+            .pages
+            .get(self.active_index)
+            .map(|page| page.position)
+            .unwrap_or(0.0);
+        let pair = match self.options.orientation {
+            CarouselOrientation::Horizontal => match self.options.direction {
+                Direction::Ltr => (normalize_zero(-pos), 0.0),
+                Direction::Rtl => (normalize_zero(pos), 0.0),
+            },
+            CarouselOrientation::Vertical => (0.0, normalize_zero(-pos)),
+        };
+        Some(pair)
     }
 
     /// Returns the `(x_percent, y_percent)` track translation for the current
     /// active snap, orientation, and reading direction.
+    ///
+    /// When measured `pages` and a positive `viewport_size` are present,
+    /// percentages are derived from `page.position / viewport_size * 100.0`.
+    /// Otherwise, uniform fallback shifts by `active_index * step * 100.0`,
+    /// clamped cleanly to `(slide_count - 1) * 100.0`.
     pub fn track_translate_percent(&self) -> (f64, f64) {
-        track_translate_percent(
-            self.active_index,
-            self.options.orientation,
-            self.options.direction,
-        )
+        if !self.pages.is_empty() {
+            if let Some(viewport_size) = self.viewport_size {
+                if viewport_size > 0.0 {
+                    let pos = self
+                        .pages
+                        .get(self.active_index)
+                        .map(|page| page.position)
+                        .unwrap_or(0.0);
+                    let offset = (pos / viewport_size) * 100.0;
+                    return match self.options.orientation {
+                        CarouselOrientation::Horizontal => match self.options.direction {
+                            Direction::Ltr => (normalize_zero(-offset), 0.0),
+                            Direction::Rtl => (normalize_zero(offset), 0.0),
+                        },
+                        CarouselOrientation::Vertical => (0.0, normalize_zero(-offset)),
+                    };
+                }
+            }
+        }
+
+        let step = self.options.slides_per_move.fixed_step().unwrap_or(1);
+        let raw_offset = (self.active_index.saturating_mul(step) as f64) * 100.0;
+        let offset = if self.slide_count == 0 {
+            0.0
+        } else {
+            let max_offset = (self.slide_count.saturating_sub(1) as f64) * 100.0;
+            clamp_f64(raw_offset, 0.0, max_offset)
+        };
+        match self.options.orientation {
+            CarouselOrientation::Horizontal => match self.options.direction {
+                Direction::Ltr => (normalize_zero(-offset), 0.0),
+                Direction::Rtl => (normalize_zero(offset), 0.0),
+            },
+            CarouselOrientation::Vertical => (0.0, normalize_zero(-offset)),
+        }
     }
 
     /// Formats the current track translation as a CSS `translate3d(...)` value.
     pub fn track_transform_css(&self) -> String {
-        let (x, y) = self.track_translate_percent();
-        format!("translate3d({x}%, {y}%, 0)")
+        if let Some((x, y)) = self.track_translate_px() {
+            format!("translate3d({x}px, {y}px, 0)")
+        } else {
+            let (x, y) = self.track_translate_percent();
+            format!("translate3d({x}%, {y}%, 0)")
+        }
     }
 
     /// Reports whether slide `slide_index` belongs to the active snap page.
-    pub const fn is_slide_active(&self, slide_index: usize) -> bool {
+    pub fn is_slide_active(&self, slide_index: usize) -> bool {
         if slide_index >= self.slide_count || self.snap_count() == 0 {
             return false;
         }
-        let step = match self.options.slides_per_move.fixed_step() {
-            Some(step) => step,
-            None => 1,
-        };
-        let start = self.active_index * step;
-        slide_index >= start && slide_index < start + step
+        if !self.pages.is_empty() {
+            return self
+                .pages
+                .get(self.active_index)
+                .is_some_and(|page| page.slides.contains(&slide_index));
+        }
+        let step = self.options.slides_per_move.fixed_step().unwrap_or(1);
+        let start = self.active_index.saturating_mul(step);
+        slide_index >= start && slide_index < start.saturating_add(step)
+    }
+
+    /// Reports whether slide `slide_index` is in view at the active page,
+    /// using measured geometry when available or falling back to
+    /// [`Self::is_slide_active`].
+    pub fn is_slide_in_view(&self, slide_index: usize) -> bool {
+        if slide_index >= self.slide_count || self.snap_count() == 0 {
+            return false;
+        }
+        if !self.pages.is_empty() {
+            if let (Some(&slide), Some(page), Some(viewport)) = (
+                self.slide_boxes.get(slide_index),
+                self.pages.get(self.active_index),
+                self.viewport_size,
+            ) {
+                return is_slide_in_view(slide, page.position, viewport);
+            }
+        }
+        self.is_slide_active(slide_index)
     }
 
     pub fn scroll_prev(&mut self) -> CarouselTransition {
@@ -456,6 +750,40 @@ impl CarouselState {
         }
     }
 
+    pub fn handle_nav_key(&mut self, key: NavKey, modifiers: KeyModifiers) -> CarouselTransition {
+        match CarouselKeyIntent::from_nav_key(
+            key,
+            modifiers,
+            self.options.orientation,
+            self.options.direction,
+        ) {
+            Some(intent) => self.handle_key_intent(intent),
+            None => CarouselTransition::unchanged(self.active_index),
+        }
+    }
+
+    pub fn handle_indicator_key_intent(&mut self, intent: CarouselKeyIntent) -> CarouselTransition {
+        self.apply(CarouselAction::IndicatorKeyDown { intent })
+    }
+
+    pub fn handle_indicator_key(&mut self, key: &str) -> CarouselTransition {
+        match CarouselKeyIntent::from_indicator_key(key, self.options.direction) {
+            Some(intent) => self.handle_indicator_key_intent(intent),
+            None => CarouselTransition::unchanged(self.active_index),
+        }
+    }
+
+    pub fn handle_indicator_nav_key(
+        &mut self,
+        key: NavKey,
+        modifiers: KeyModifiers,
+    ) -> CarouselTransition {
+        match CarouselKeyIntent::from_indicator_nav_key(key, modifiers, self.options.direction) {
+            Some(intent) => self.handle_indicator_key_intent(intent),
+            None => CarouselTransition::unchanged(self.active_index),
+        }
+    }
+
     pub fn set_slide_count(&mut self, slide_count: usize) -> CarouselTransition {
         self.apply(CarouselAction::SetSlideCount(slide_count))
     }
@@ -468,16 +796,48 @@ impl CarouselState {
         self.apply(CarouselAction::SetPlaying(playing))
     }
 
+    pub fn set_playing_with_reason(
+        &mut self,
+        playing: bool,
+        reason: CarouselPlayingChangeReason,
+    ) -> CarouselTransition {
+        self.apply(CarouselAction::SetPlayingWithReason { playing, reason })
+    }
+
     pub fn toggle_playing(&mut self) -> CarouselTransition {
         self.apply(CarouselAction::TogglePlaying)
     }
 
+    pub fn handle_focus_in(&mut self) -> CarouselTransition {
+        self.apply(CarouselAction::FocusIn)
+    }
+
     pub fn set_paused(&mut self, paused: bool) {
-        self.paused = paused;
+        let _ = self.apply(CarouselAction::SetPaused(paused));
+    }
+
+    pub fn add_pause_cause(&mut self, cause: CarouselPauseCause) {
+        let _ = self.apply(CarouselAction::AddPauseCause(cause));
+    }
+
+    pub fn remove_pause_cause(&mut self, cause: CarouselPauseCause) {
+        let _ = self.apply(CarouselAction::RemovePauseCause(cause));
+    }
+
+    pub fn set_pause_cause(&mut self, cause: CarouselPauseCause, active: bool) {
+        if active {
+            self.add_pause_cause(cause);
+        } else {
+            self.remove_pause_cause(cause);
+        }
+    }
+
+    pub fn clear_pause_causes(&mut self) {
+        self.pause_causes = 0;
     }
 
     pub fn set_dragging(&mut self, dragging: bool) {
-        self.dragging = dragging;
+        let _ = self.apply(CarouselAction::SetDragging(dragging));
     }
 
     pub fn apply(&mut self, action: CarouselAction) -> CarouselTransition {
@@ -498,12 +858,9 @@ impl CarouselState {
                 if self.options.disabled || self.snap_count() == 0 {
                     return CarouselTransition::unchanged(self.active_index);
                 }
-                let target = step_page(
-                    self.active_index,
-                    1,
-                    self.snap_count(),
-                    self.options.loop_slides,
-                );
+                let should_loop =
+                    self.options.loop_slides || matches!(reason, CarouselChangeReason::Timeout);
+                let target = step_page(self.active_index, 1, self.snap_count(), should_loop);
                 self.commit_index(target, reason)
             }
             CarouselAction::ScrollTo { index, reason } => {
@@ -534,63 +891,150 @@ impl CarouselState {
                 };
                 self.commit_index(target, CarouselChangeReason::ListNavigation)
             }
+            CarouselAction::IndicatorKeyDown { intent } => {
+                if self.options.disabled || self.snap_count() == 0 {
+                    return CarouselTransition::unchanged(self.active_index);
+                }
+                let count = self.snap_count();
+                let target = match intent {
+                    CarouselKeyIntent::Previous => step_page(self.active_index, -1, count, true),
+                    CarouselKeyIntent::Next => step_page(self.active_index, 1, count, true),
+                    CarouselKeyIntent::First => 0,
+                    CarouselKeyIntent::Last => count - 1,
+                };
+                self.commit_index(target, CarouselChangeReason::ListNavigation)
+            }
             CarouselAction::SetSlideCount(slide_count) => {
                 let previous_index = self.active_index;
                 let was_playing = self.playing;
+                if !self.slide_boxes.is_empty() && slide_count != self.slide_boxes.len() {
+                    self.pages.clear();
+                    self.slide_boxes.clear();
+                    self.viewport_size = None;
+                    self.max_scroll = None;
+                    self.padding_start = 0.0;
+                }
                 self.slide_count = slide_count;
                 let count = self.snap_count();
                 self.active_index = clamp_snap_index(self.active_index, count);
+                if self.focused_slide.is_some_and(|i| i >= self.slide_count) {
+                    self.focused_slide = None;
+                }
                 if count <= 1 {
                     self.playing = false;
                 }
                 let changed = self.active_index != previous_index;
+                let playing_changed = self.playing != was_playing;
                 CarouselTransition {
                     changed,
                     previous_index,
                     active_index: self.active_index,
                     reason: changed.then_some(CarouselChangeReason::ContentResize),
-                    playing_changed: self.playing != was_playing,
+                    playing_changed,
+                    playing_reason: playing_changed
+                        .then_some(CarouselPlayingChangeReason::Imperative),
                 }
             }
             CarouselAction::SetOptions(options) => {
                 let previous_index = self.active_index;
                 let was_playing = self.playing;
                 self.options = options;
+                if self.options.disabled {
+                    self.dragging = false;
+                    self.pause_causes &=
+                        !(CarouselPauseCause::Touch.bit() | CarouselPauseCause::Drag.bit());
+                }
+                if !self.slide_boxes.is_empty() {
+                    if let (Some(viewport_size), Some(max_scroll)) =
+                        (self.viewport_size, self.max_scroll)
+                    {
+                        let snapport = (viewport_size - self.padding_start).max(0.0);
+                        self.pages = carousel_pages(
+                            &self.slide_boxes,
+                            snapport,
+                            self.padding_start,
+                            max_scroll,
+                            self.options.align,
+                            self.options.slides_per_move,
+                        );
+                    }
+                }
                 let count = self.snap_count();
                 self.active_index = clamp_snap_index(self.active_index, count);
                 if self.options.disabled || count <= 1 {
                     self.playing = false;
                 }
                 let changed = self.active_index != previous_index;
+                let playing_changed = self.playing != was_playing;
                 CarouselTransition {
                     changed,
                     previous_index,
                     active_index: self.active_index,
                     reason: changed.then_some(CarouselChangeReason::ContentResize),
-                    playing_changed: self.playing != was_playing,
+                    playing_changed,
+                    playing_reason: playing_changed
+                        .then_some(CarouselPlayingChangeReason::Imperative),
                 }
             }
             CarouselAction::SetPlaying(playing) => {
+                self.apply(CarouselAction::SetPlayingWithReason {
+                    playing,
+                    reason: CarouselPlayingChangeReason::Imperative,
+                })
+            }
+            CarouselAction::SetPlayingWithReason { playing, reason } => {
                 let was_playing = self.playing;
                 self.playing = playing && !self.options.disabled && self.snap_count() > 1;
+                let playing_changed = self.playing != was_playing;
                 CarouselTransition {
                     changed: false,
                     previous_index: self.active_index,
                     active_index: self.active_index,
                     reason: None,
-                    playing_changed: self.playing != was_playing,
+                    playing_changed,
+                    playing_reason: playing_changed.then_some(reason),
                 }
             }
             CarouselAction::TogglePlaying => {
                 let next = !self.playing;
-                self.apply(CarouselAction::SetPlaying(next))
+                self.apply(CarouselAction::SetPlayingWithReason {
+                    playing: next,
+                    reason: CarouselPlayingChangeReason::TogglePress,
+                })
+            }
+            CarouselAction::FocusIn => {
+                if self.playing && !self.options.disabled {
+                    self.apply(CarouselAction::SetPlayingWithReason {
+                        playing: false,
+                        reason: CarouselPlayingChangeReason::FocusIn,
+                    })
+                } else {
+                    CarouselTransition::unchanged(self.active_index)
+                }
             }
             CarouselAction::SetPaused(paused) => {
-                self.paused = paused;
+                if paused {
+                    self.pause_causes |= MANUAL_PAUSE_BIT;
+                } else {
+                    self.pause_causes = 0;
+                }
+                CarouselTransition::unchanged(self.active_index)
+            }
+            CarouselAction::AddPauseCause(cause) => {
+                self.pause_causes |= cause.bit();
+                CarouselTransition::unchanged(self.active_index)
+            }
+            CarouselAction::RemovePauseCause(cause) => {
+                self.pause_causes &= !cause.bit();
                 CarouselTransition::unchanged(self.active_index)
             }
             CarouselAction::SetDragging(dragging) => {
                 self.dragging = dragging;
+                if dragging {
+                    self.pause_causes |= CarouselPauseCause::Drag.bit();
+                } else {
+                    self.pause_causes &= !CarouselPauseCause::Drag.bit();
+                }
                 CarouselTransition::unchanged(self.active_index)
             }
         }
@@ -606,12 +1050,14 @@ impl CarouselState {
         if reason.stops_autoplay() && self.playing {
             self.playing = false;
         }
+        let playing_changed = self.playing != was_playing;
         CarouselTransition {
             changed,
             previous_index,
             active_index: self.active_index,
             reason: changed.then_some(reason),
-            playing_changed: self.playing != was_playing,
+            playing_changed,
+            playing_reason: playing_changed.then_some(CarouselPlayingChangeReason::UserNavigation),
         }
     }
 
@@ -657,6 +1103,13 @@ impl CarouselState {
         index: usize,
     ) -> CarouselIndicatorAttrs {
         CarouselIndicatorAttrs::from_state(self, relationships, index)
+    }
+
+    pub fn play_toggle_attrs(
+        &self,
+        relationships: &CarouselRelationships,
+    ) -> CarouselPlayToggleAttrs {
+        CarouselPlayToggleAttrs::from_state(self, relationships)
     }
 }
 

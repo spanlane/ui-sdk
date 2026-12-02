@@ -72,8 +72,6 @@ pub mod math;
 pub mod menu;
 #[cfg(feature = "menubar")]
 pub mod menubar;
-#[cfg(feature = "message-scroller")]
-pub mod message_scroller;
 #[cfg(feature = "meter")]
 pub mod meter;
 #[cfg(feature = "navigation-menu")]
@@ -86,8 +84,6 @@ pub mod pin_input;
 pub mod popover;
 #[cfg(feature = "progress")]
 pub mod progress;
-#[cfg(feature = "questionnaire")]
-pub mod questionnaire;
 #[cfg(feature = "radio-group")]
 pub mod radio_group;
 #[cfg(feature = "range-calendar")]

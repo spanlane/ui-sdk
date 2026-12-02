@@ -1,6 +1,9 @@
 use alloc::vec::Vec;
 
-use crate::foundation::shared::{Direction, Orientation};
+use crate::{
+    foundation::shared::{Direction, Orientation},
+    kernel::{KeyModifiers, NavKey},
+};
 
 pub const CAROUSEL_PARTS: [CarouselPart; 9] = [
     CarouselPart::Root,
@@ -244,35 +247,39 @@ pub enum CarouselKeyIntent {
 }
 
 impl CarouselKeyIntent {
-    /// Translates a host-neutral DOM key name into a carousel navigation intent
-    /// for the viewport axis and text direction.
-    pub fn from_key(
-        key: &str,
+    /// Translates a host-neutral [`NavKey`] and [`KeyModifiers`] into a carousel
+    /// viewport navigation intent. Any active modifier key rejects the shortcut.
+    pub fn from_nav_key(
+        key: NavKey,
+        modifiers: KeyModifiers,
         orientation: CarouselOrientation,
         direction: Direction,
     ) -> Option<Self> {
+        if !modifiers.is_empty() {
+            return None;
+        }
         match key {
-            "Home" => Some(Self::First),
-            "End" => Some(Self::Last),
-            "ArrowLeft" => match orientation {
+            NavKey::Home => Some(Self::First),
+            NavKey::End => Some(Self::Last),
+            NavKey::ArrowLeft => match orientation {
                 CarouselOrientation::Horizontal => Some(match direction {
                     Direction::Ltr => Self::Previous,
                     Direction::Rtl => Self::Next,
                 }),
                 CarouselOrientation::Vertical => None,
             },
-            "ArrowRight" => match orientation {
+            NavKey::ArrowRight => match orientation {
                 CarouselOrientation::Horizontal => Some(match direction {
                     Direction::Ltr => Self::Next,
                     Direction::Rtl => Self::Previous,
                 }),
                 CarouselOrientation::Vertical => None,
             },
-            "ArrowUp" => match orientation {
+            NavKey::ArrowUp => match orientation {
                 CarouselOrientation::Vertical => Some(Self::Previous),
                 CarouselOrientation::Horizontal => None,
             },
-            "ArrowDown" => match orientation {
+            NavKey::ArrowDown => match orientation {
                 CarouselOrientation::Vertical => Some(Self::Next),
                 CarouselOrientation::Horizontal => None,
             },
@@ -280,24 +287,106 @@ impl CarouselKeyIntent {
         }
     }
 
-    /// Translates a key on an indicator tablist into a navigation intent.
-    /// Both arrow axes move between indicators so horizontal dot strips under
-    /// a vertical carousel remain keyboard-navigable.
-    pub fn from_indicator_key(key: &str, direction: Direction) -> Option<Self> {
+    /// Translates a host-neutral [`NavKey`] and [`KeyModifiers`] on an indicator
+    /// tablist into a navigation intent. Both arrow axes move between indicators
+    /// so horizontal dot strips under a vertical carousel remain keyboard-navigable.
+    /// Any active modifier key rejects the shortcut.
+    pub fn from_indicator_nav_key(
+        key: NavKey,
+        modifiers: KeyModifiers,
+        direction: Direction,
+    ) -> Option<Self> {
+        if !modifiers.is_empty() {
+            return None;
+        }
         match key {
-            "Home" => Some(Self::First),
-            "End" => Some(Self::Last),
-            "ArrowUp" => Some(Self::Previous),
-            "ArrowDown" => Some(Self::Next),
-            "ArrowLeft" => Some(match direction {
+            NavKey::Home => Some(Self::First),
+            NavKey::End => Some(Self::Last),
+            NavKey::ArrowUp => Some(Self::Previous),
+            NavKey::ArrowDown => Some(Self::Next),
+            NavKey::ArrowLeft => Some(match direction {
                 Direction::Ltr => Self::Previous,
                 Direction::Rtl => Self::Next,
             }),
-            "ArrowRight" => Some(match direction {
+            NavKey::ArrowRight => Some(match direction {
                 Direction::Ltr => Self::Next,
                 Direction::Rtl => Self::Previous,
             }),
             _ => None,
+        }
+    }
+
+    /// Translates a host-neutral DOM key name into a carousel navigation intent
+    /// for the viewport axis and text direction.
+    pub fn from_key(
+        key: &str,
+        orientation: CarouselOrientation,
+        direction: Direction,
+    ) -> Option<Self> {
+        let nav_key = NavKey::from_key_str(key)?;
+        Self::from_nav_key(nav_key, KeyModifiers::none(), orientation, direction)
+    }
+
+    /// Translates a key on an indicator tablist into a navigation intent.
+    /// Both arrow axes move between indicators so horizontal dot strips under
+    /// a vertical carousel remain keyboard-navigable.
+    pub fn from_indicator_key(key: &str, direction: Direction) -> Option<Self> {
+        let nav_key = NavKey::from_key_str(key)?;
+        Self::from_indicator_nav_key(nav_key, KeyModifiers::none(), direction)
+    }
+}
+
+/// Independent causes that temporarily pause autoplay without turning `playing`
+/// off. Autoplay remains paused until every active cause clears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum CarouselPauseCause {
+    Hover,
+    Hidden,
+    Offscreen,
+    Touch,
+    Drag,
+}
+
+impl CarouselPauseCause {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Hover => "hover",
+            Self::Hidden => "hidden",
+            Self::Offscreen => "offscreen",
+            Self::Touch => "touch",
+            Self::Drag => "drag",
+        }
+    }
+
+    pub(crate) const fn bit(self) -> u8 {
+        match self {
+            Self::Hover => 1 << 0,
+            Self::Hidden => 1 << 1,
+            Self::Offscreen => 1 << 2,
+            Self::Touch => 1 << 3,
+            Self::Drag => 1 << 4,
+        }
+    }
+}
+
+/// Why carousel autoplay (`playing`) started or stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum CarouselPlayingChangeReason {
+    TogglePress,
+    FocusIn,
+    UserNavigation,
+    Imperative,
+}
+
+impl CarouselPlayingChangeReason {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::TogglePress => "toggle-press",
+            Self::FocusIn => "focus-in",
+            Self::UserNavigation => "user-navigation",
+            Self::Imperative => "imperative",
         }
     }
 }

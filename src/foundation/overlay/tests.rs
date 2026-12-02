@@ -3,11 +3,11 @@ use alloc::{string::ToString, vec, vec::Vec};
 use super::{
     CardinalSide, CloseFocusLocation, DismissLayer, FOCUS_HISTORY_CAPACITY, FloatingLayer,
     FloatingReadiness, FocusGuards, FocusHistory, FocusReturnCandidates, FocusReturnMode,
-    FocusScope, OutsidePressPolicy, OverlayCoordinator, OverlayLayerSpec, PlacementAlign,
-    PlacementSide, Point2D, PortalHost, Presence, PresenceController, PresenceState, Rect, Rect2D,
-    Size, StickyStrategy, TransitionStatus, create_grace_area, get_convex_hull,
-    get_exit_side_from_rect, get_padded_exit_points, is_point_in_polygon, is_point_on_segment,
-    resolve_inline_align,
+    FocusScope, NestedOverlayState, OutsidePressPolicy, OverlayCoordinator, OverlayLayerSpec,
+    PlacementAlign, PlacementSide, Point2D, PortalHost, Presence, PresenceController,
+    PresenceState, Rect, Rect2D, Size, StickyStrategy, TransitionStatus, create_grace_area,
+    get_convex_hull, get_exit_side_from_rect, get_padded_exit_points, is_point_in_polygon,
+    is_point_on_segment, resolve_inline_align,
 };
 use crate::foundation::shared::Direction;
 use crate::kernel::ChangeSource;
@@ -1139,4 +1139,70 @@ fn focus_scope_resolve_restore_focus_with_location_end_to_end() {
         ),
         None
     );
+}
+
+#[test]
+fn nested_overlay_state_tracks_dialog_and_drawer_counts_and_backdrop_policy() {
+    let mut nested = NestedOverlayState::new(true);
+    assert!(nested.is_nested());
+    assert!(nested.is_topmost());
+    assert!(!nested.has_nested_open());
+    assert!(!nested.has_nested_open_dialog());
+    assert!(!nested.has_nested_open_drawer());
+    assert!(!nested.should_render_backdrop(false));
+    assert!(nested.should_render_backdrop(true));
+
+    // Ignored when closed and unmounted.
+    assert!(!nested.on_nested_dialog_open(2, 1, false));
+    assert!(!nested.on_nested_drawer_open(1, false));
+    assert!(nested.is_topmost());
+    assert_eq!(nested.nested_open_dialog_count(), 0);
+    assert_eq!(nested.nested_open_drawer_count(), 0);
+
+    // Accepted when open or mounted.
+    assert!(nested.on_nested_dialog_open(2, 1, true));
+    assert!(!nested.is_topmost());
+    assert!(nested.has_nested_open());
+    assert!(nested.has_nested_open_dialog());
+    assert!(nested.has_nested_open_drawer());
+    assert_eq!(nested.nested_open_dialog_count(), 2);
+    assert_eq!(nested.nested_open_drawer_count(), 1);
+    assert_eq!(nested.parent_counts_to_report(true, false), (3, 1));
+    assert_eq!(nested.parent_counts_to_report(true, true), (3, 2));
+    assert_eq!(nested.parent_counts_to_report(false, true), (0, 0));
+
+    // Closing dialogs decrements saturating at 0; drawer-only nesting keeps topmost false.
+    nested.on_nested_dialog_close();
+    assert_eq!(nested.nested_open_dialog_count(), 1);
+    nested.on_nested_dialog_close();
+    nested.on_nested_dialog_close();
+    assert_eq!(nested.nested_open_dialog_count(), 0);
+    assert!(!nested.has_nested_open_dialog());
+    assert!(nested.has_nested_open_drawer());
+    assert!(nested.has_nested_open());
+    assert!(!nested.is_topmost());
+
+    // Drawer open/close notifications.
+    assert!(nested.on_nested_drawer_open(2, true));
+    assert_eq!(nested.nested_open_drawer_count(), 2);
+    nested.on_nested_drawer_close();
+    assert_eq!(nested.nested_open_drawer_count(), 1);
+    nested.on_nested_drawer_close();
+    nested.on_nested_drawer_close();
+    assert_eq!(nested.nested_open_drawer_count(), 0);
+    assert!(nested.is_topmost());
+    assert!(!nested.has_nested_open());
+
+    // Reset clears both counters.
+    assert!(nested.on_nested_dialog_open(1, 2, true));
+    nested.reset_nested_counts();
+    assert!(nested.is_topmost());
+    assert!(!nested.has_nested_open());
+    assert_eq!(nested.nested_open_dialog_count(), 0);
+    assert_eq!(nested.nested_open_drawer_count(), 0);
+
+    // Non-nested root renders backdrop without force_render.
+    nested.set_nested(false);
+    assert!(!nested.is_nested());
+    assert!(nested.should_render_backdrop(false));
 }

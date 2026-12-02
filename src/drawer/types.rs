@@ -1,11 +1,14 @@
 use alloc::{
     format,
-    string::{String, ToString},
+    string::String,
     vec::Vec,
 };
 use core::fmt;
 
-use crate::foundation::state::DataState;
+use crate::{
+    foundation::{shared::format_compact_f64, state::DataState},
+    kernel::{KeyModifiers, NavKey},
+};
 
 pub const DRAWER_PARTS: [DrawerPart; 10] = [
     DrawerPart::Root,
@@ -298,6 +301,30 @@ pub enum DrawerHandleKeyIntent {
 }
 
 impl DrawerHandleKeyIntent {
+    /// Maps a host-neutral [`NavKey`] with [`KeyModifiers`] to a drawer handle
+    /// key intent, rejecting `Alt`, `Ctrl`, and `Meta` modifier combinations.
+    pub const fn from_nav_key(key: NavKey, modifiers: KeyModifiers) -> Option<Self> {
+        if modifiers.has_non_shift() {
+            return None;
+        }
+        match key {
+            NavKey::ArrowUp => Some(Self::ArrowUp),
+            NavKey::ArrowDown => Some(Self::ArrowDown),
+            NavKey::ArrowLeft => Some(Self::ArrowLeft),
+            NavKey::ArrowRight => Some(Self::ArrowRight),
+            NavKey::Home => Some(Self::Home),
+            NavKey::End => Some(Self::End),
+            _ => None,
+        }
+    }
+
+    /// Parses a W3C `KeyboardEvent.key` string via [`NavKey::from_key_str`] and
+    /// maps it to a drawer handle key intent, rejecting `Alt`, `Ctrl`, and `Meta`.
+    pub fn from_key_str(key: &str, modifiers: KeyModifiers) -> Option<Self> {
+        let nav_key = NavKey::from_key_str(key)?;
+        Self::from_nav_key(nav_key, modifiers)
+    }
+
     pub const fn to_action(self, direction: DrawerDirection) -> Option<DrawerHandleAction> {
         match self {
             Self::Home => Some(DrawerHandleAction::First),
@@ -367,6 +394,7 @@ impl Default for DrawerDragPhysics {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DrawerReleaseDecision {
     Dismiss,
+    AttemptDismiss,
     SnapTo {
         index: usize,
         point: DrawerSnapPoint,
@@ -394,16 +422,4 @@ pub enum DrawerSnapPointChangeReason {
     ContentResize,
     Back,
     Imperative,
-}
-
-fn format_compact_f64(value: f64) -> String {
-    if value == 0.0 {
-        return String::from("0");
-    }
-    let text = value.to_string();
-    if let Some(stripped) = text.strip_suffix(".0") {
-        String::from(stripped)
-    } else {
-        text
-    }
 }

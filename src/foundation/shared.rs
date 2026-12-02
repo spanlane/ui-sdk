@@ -216,6 +216,11 @@ impl Direction {
         }
     }
 
+    #[inline]
+    pub const fn is_rtl(self) -> bool {
+        matches!(self, Self::Rtl)
+    }
+
     pub const fn resolve(
         override_direction: Option<Self>,
         inherited_direction: Option<Self>,
@@ -227,6 +232,21 @@ impl Direction {
                 None => Self::Ltr,
             },
         }
+    }
+}
+
+/// Formats a finite `f64` compactly for CSS/attribute serialization, stripping trailing `.0`
+/// and mapping `-0.0` or non-finite values (`NaN`, `inf`, `-inf`) safely to `"0"`.
+#[allow(dead_code)]
+pub(crate) fn format_compact_f64(value: f64) -> String {
+    if !value.is_finite() || value == 0.0 {
+        return String::from("0");
+    }
+    let text = value.to_string();
+    if let Some(stripped) = text.strip_suffix(".0") {
+        String::from(stripped)
+    } else {
+        text
     }
 }
 
@@ -573,9 +593,26 @@ mod tests {
     }
 
     #[test]
-    fn direction_as_str_returns_ltr_and_rtl() {
+    fn direction_as_str_and_is_rtl_reflect_variant() {
         assert_eq!(Direction::Ltr.as_str(), "ltr");
         assert_eq!(Direction::Rtl.as_str(), "rtl");
+        assert!(!Direction::Ltr.is_rtl());
+        assert!(Direction::Rtl.is_rtl());
+    }
+
+    #[test]
+    fn format_compact_f64_handles_zero_integers_decimals_and_non_finite() {
+        use super::format_compact_f64;
+
+        assert_eq!(format_compact_f64(0.0), "0");
+        assert_eq!(format_compact_f64(-0.0), "0");
+        assert_eq!(format_compact_f64(12.0), "12");
+        assert_eq!(format_compact_f64(-3.0), "-3");
+        assert_eq!(format_compact_f64(12.5), "12.5");
+        assert_eq!(format_compact_f64(0.25), "0.25");
+        assert_eq!(format_compact_f64(f64::NAN), "0");
+        assert_eq!(format_compact_f64(f64::INFINITY), "0");
+        assert_eq!(format_compact_f64(f64::NEG_INFINITY), "0");
     }
 
     #[test]

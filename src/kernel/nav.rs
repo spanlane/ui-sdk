@@ -26,7 +26,7 @@ pub enum NavKey {
 
 impl NavKey {
     /// Parses a W3C `KeyboardEvent.key` string (including legacy aliases
-    /// `"Spacebar"`, `"Esc"`, and `"Del"`) into a [`NavKey`].
+    /// `"Space"`, `"Spacebar"`, `"Esc"`, and `"Del"`) into a [`NavKey`].
     ///
     /// Single non-control Unicode scalar values map to [`NavKey::Character`].
     /// Empty strings, control characters, and unknown multi-character tokens
@@ -44,7 +44,7 @@ impl NavKey {
             "PageDown" => Some(Self::PageDown),
             "Tab" => Some(Self::Tab),
             "Enter" => Some(Self::Enter),
-            " " | "Spacebar" => Some(Self::Space),
+            " " | "Space" | "Spacebar" => Some(Self::Space),
             "Escape" | "Esc" => Some(Self::Escape),
             "Backspace" => Some(Self::Backspace),
             "Delete" | "Del" => Some(Self::Delete),
@@ -239,6 +239,7 @@ mod tests {
         assert_eq!(NavKey::from_key_str("Tab"), Some(NavKey::Tab));
         assert_eq!(NavKey::from_key_str("Enter"), Some(NavKey::Enter));
         assert_eq!(NavKey::from_key_str(" "), Some(NavKey::Space));
+        assert_eq!(NavKey::from_key_str("Space"), Some(NavKey::Space));
         assert_eq!(NavKey::from_key_str("Spacebar"), Some(NavKey::Space));
         assert_eq!(NavKey::from_key_str("Escape"), Some(NavKey::Escape));
         assert_eq!(NavKey::from_key_str("Esc"), Some(NavKey::Escape));

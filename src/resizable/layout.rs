@@ -19,6 +19,21 @@ pub fn same_layout(a: &[f64], b: &[f64]) -> bool {
             .all(|(&left, &right)| same_size(left, right))
 }
 
+pub fn same_constraints(a: &[PanelConstraints], b: &[PanelConstraints]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(left, right)| {
+            same_size(left.min, right.min)
+                && same_size(left.max, right.max)
+                && same_size(left.collapsed, right.collapsed)
+                && left.collapsible == right.collapsible
+                && match (left.initial, right.initial) {
+                    (Some(l), Some(r)) => same_size(l, r),
+                    (None, None) => true,
+                    _ => false,
+                }
+        })
+}
+
 #[inline]
 fn sum_sizes(sizes: &[f64]) -> f64 {
     sizes.iter().copied().sum()
@@ -386,6 +401,49 @@ pub fn carry_layout(
         .collect();
 
     fit_layout(&raw, panels)
+}
+
+/// Computes the starting layout for a new panel topology using the 5-tier precedence:
+/// 1. `controlled_layout` (exact length match, all finite — returned directly)
+/// 2. `saved_layout` (exact length match, all finite — fitted to `panels`)
+/// 3. `carry_layout` (when `previous_ids` is non-empty)
+/// 4. `default_layout` (exact length match, all finite — fitted to `panels`)
+/// 5. `initial_layout` (from each panel's `initial` constraint)
+pub fn start_layout(
+    previous_ids: &[String],
+    previous_layout: &[f64],
+    next_ids: &[String],
+    panels: &[PanelConstraints],
+    controlled_layout: Option<&[f64]>,
+    saved_layout: Option<&[f64]>,
+    default_layout: Option<&[f64]>,
+) -> Vec<f64> {
+    if next_ids.is_empty() || panels.is_empty() {
+        return Vec::new();
+    }
+    let count = next_ids.len().min(panels.len());
+    let ids = &next_ids[..count];
+    let panels = &panels[..count];
+
+    if let Some(controlled) = controlled_layout {
+        if controlled.len() == count && controlled.iter().all(|v| v.is_finite()) {
+            return controlled.to_vec();
+        }
+    }
+    if let Some(saved) = saved_layout {
+        if saved.len() == count && saved.iter().all(|v| v.is_finite()) {
+            return fit_layout(saved, panels);
+        }
+    }
+    if !previous_ids.is_empty() {
+        return carry_layout(previous_ids, previous_layout, ids, panels);
+    }
+    if let Some(default) = default_layout {
+        if default.len() == count && default.iter().all(|v| v.is_finite()) {
+            return fit_layout(default, panels);
+        }
+    }
+    initial_layout(panels)
 }
 
 /// Resizes panel `index` toward `target` percent through whichever adjacent unlocked

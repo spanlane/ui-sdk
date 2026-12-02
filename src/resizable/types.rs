@@ -1,8 +1,10 @@
-use alloc::{
-    format,
-    string::{String, ToString},
-};
+use alloc::{format, string::String};
 use core::fmt;
+
+use crate::{
+    foundation::shared::{Direction, Orientation, format_compact_f64},
+    kernel::{KeyModifiers, NavKey},
+};
 
 pub const RESIZABLE_PARTS: [ResizablePart; 3] = [
     ResizablePart::Group,
@@ -71,26 +73,28 @@ impl fmt::Display for ResizableOrientation {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum ResizableDirection {
-    #[default]
-    Ltr,
-    Rtl,
-}
-
-impl ResizableDirection {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Ltr => "ltr",
-            Self::Rtl => "rtl",
+impl From<ResizableOrientation> for Orientation {
+    fn from(orientation: ResizableOrientation) -> Self {
+        match orientation {
+            ResizableOrientation::Horizontal => Self::Horizontal,
+            ResizableOrientation::Vertical => Self::Vertical,
         }
     }
+}
 
-    pub const fn is_rtl(self) -> bool {
-        matches!(self, Self::Rtl)
+impl TryFrom<Orientation> for ResizableOrientation {
+    type Error = ();
+
+    fn try_from(orientation: Orientation) -> Result<Self, Self::Error> {
+        match orientation {
+            Orientation::Horizontal => Ok(Self::Horizontal),
+            Orientation::Vertical => Ok(Self::Vertical),
+            Orientation::Both => Err(()),
+        }
     }
 }
+
+pub type ResizableDirection = Direction;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -98,6 +102,12 @@ pub enum ResizableSize {
     Percent(f64),
     Pixels(f64),
     Rem(f64),
+}
+
+impl From<f64> for ResizableSize {
+    fn from(value: f64) -> Self {
+        Self::Percent(value)
+    }
 }
 
 impl ResizableSize {
@@ -207,6 +217,22 @@ impl PanelSizes {
         self.collapsed_size = Some(size);
         self
     }
+
+    pub const fn has_absolute_constraints(&self) -> bool {
+        matches!(self.min_size, Some(size) if size.is_absolute())
+            || matches!(self.max_size, Some(size) if size.is_absolute())
+            || matches!(self.collapsed_size, Some(size) if size.is_absolute())
+    }
+
+    pub fn from_constraints(constraints: &PanelConstraints) -> Self {
+        Self {
+            default_size: constraints.initial.map(ResizableSize::Percent),
+            min_size: Some(ResizableSize::Percent(constraints.min)),
+            max_size: Some(ResizableSize::Percent(constraints.max)),
+            collapsible: constraints.collapsible,
+            collapsed_size: Some(ResizableSize::Percent(constraints.collapsed)),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -272,6 +298,9 @@ impl PanelConstraints {
     }
 
     pub fn with_min(mut self, min: f64) -> Self {
+        if !min.is_finite() {
+            return self;
+        }
         self.min = min.clamp(0.0, 100.0);
         if self.max < self.min {
             self.max = self.min;
@@ -283,6 +312,9 @@ impl PanelConstraints {
     }
 
     pub fn with_max(mut self, max: f64) -> Self {
+        if !max.is_finite() {
+            return self;
+        }
         self.max = max.clamp(self.min, 100.0);
         self
     }
@@ -293,11 +325,17 @@ impl PanelConstraints {
     }
 
     pub fn with_collapsed(mut self, collapsed: f64) -> Self {
+        if !collapsed.is_finite() {
+            return self;
+        }
         self.collapsed = collapsed.clamp(0.0, self.min);
         self
     }
 
     pub fn with_initial(mut self, initial: f64) -> Self {
+        if !initial.is_finite() {
+            return self;
+        }
         self.initial = Some(initial.clamp(0.0, 100.0));
         self
     }
@@ -360,14 +398,32 @@ pub enum ResizableKeyIntent {
     Escape,
 }
 
-fn format_compact_f64(value: f64) -> String {
-    if value == 0.0 {
-        return String::from("0");
+impl ResizableKeyIntent {
+    /// Resolves a [`NavKey`] with [`KeyModifiers`] into a [`ResizableKeyIntent`].
+    ///
+    /// Rejects `Alt`, `Ctrl`, and `Meta` combinations so browser/system shortcuts
+    /// (such as `Alt+ArrowLeft`) are never intercepted. Only `Shift` is allowed.
+    pub const fn from_nav_key(key: NavKey, modifiers: KeyModifiers) -> Option<Self> {
+        if modifiers.has_non_shift() {
+            return None;
+        }
+        match key {
+            NavKey::ArrowLeft => Some(Self::ArrowLeft),
+            NavKey::ArrowRight => Some(Self::ArrowRight),
+            NavKey::ArrowUp => Some(Self::ArrowUp),
+            NavKey::ArrowDown => Some(Self::ArrowDown),
+            NavKey::Home => Some(Self::Home),
+            NavKey::End => Some(Self::End),
+            NavKey::Enter => Some(Self::Enter),
+            NavKey::Escape => Some(Self::Escape),
+            _ => None,
+        }
     }
-    let text = value.to_string();
-    if let Some(stripped) = text.strip_suffix(".0") {
-        String::from(stripped)
-    } else {
-        text
+
+    /// Parses a W3C `KeyboardEvent.key` string with [`KeyModifiers`] by delegating
+    /// to [`NavKey::from_key_str`].
+    pub fn from_key_str(key: &str, modifiers: KeyModifiers) -> Option<Self> {
+        let nav_key = NavKey::from_key_str(key)?;
+        Self::from_nav_key(nav_key, modifiers)
     }
 }
