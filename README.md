@@ -60,9 +60,19 @@ assert!(lifecycle.presence().is_mounted());
   - `date-time`: `calendar`, `date-field`, `date-picker`, `date-range-field`, `date-range-picker`, `range-calendar`, `time-field`, `time-range-field`
 - `full`: Enables `foundation`, `agent`, and all 7 primitive category bundles.
 
-## Related Crates
+```toml
+# Individual primitives
+ui-sdk = { version = "0.2", features = ["dialog", "popover"] }
 
-- [`monoxus`](https://github.com/techton7/monoxus) — Headless Dioxus primitive components powered by `ui-sdk`.
+# Category bundles
+ui-sdk = { version = "0.2", features = ["overlays", "menus"] }
+
+# All subsystems and primitives (with default `std` + `serde`)
+ui-sdk = { version = "0.2", features = ["full"] }
+
+# `#![no_std]` + `alloc` without `serde`
+ui-sdk = { version = "0.2", default-features = false, features = ["overlays"] }
+```
 
 ## License
 
