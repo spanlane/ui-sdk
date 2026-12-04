@@ -131,6 +131,32 @@ impl CollapsibleContentAttributes {
     }
 }
 
+/// Resolves whether collapsible content should be rendered in the DOM and what
+/// `hidden` attribute value (if any) it should carry.
+///
+/// - Renders when `is_open`, `is_presence_mounted`, `force_mount`, or
+///   `hidden_until_found` is `true`.
+/// - Emits `None` for `hidden` whenever `is_open || is_presence_mounted`.
+/// - Emits `Some("until-found")` when closed and `hidden_until_found` is `true`.
+/// - Emits `None` when closed with `force_mount && !hidden_until_found`, so
+///   CSS-controlled previews (e.g. `data-[state=closed]:max-h-64`) stay visible.
+pub const fn resolve_collapsible_content_mount(
+    is_open: bool,
+    is_presence_mounted: bool,
+    force_mount: bool,
+    hidden_until_found: bool,
+) -> (bool, Option<&'static str>) {
+    let should_render = is_open || is_presence_mounted || force_mount || hidden_until_found;
+    let hidden_attr = if is_open || is_presence_mounted {
+        None
+    } else if hidden_until_found {
+        Some("until-found")
+    } else {
+        None
+    };
+    (should_render, hidden_attr)
+}
+
 /// Formats a disclosure dimension value cleanly in pixels (e.g. "120px" or "120.5px").
 pub fn format_disclosure_dimension(val: f64) -> String {
     if val.is_nan() || val.is_infinite() || val <= 0.0 {
@@ -228,5 +254,49 @@ mod tests {
             ),
             Some("color: red; --ui-collapsible-content-height: 10px".to_string())
         );
+    }
+
+    #[test]
+    fn resolve_collapsible_content_mount_all_16_combinations() {
+        let cases: [(bool, bool, bool, bool, bool, Option<&'static str>); 16] = [
+            // (is_open, is_presence_mounted, force_mount, hidden_until_found, expected_render, expected_hidden)
+            (false, false, false, false, false, None),
+            (false, false, false, true, true, Some("until-found")),
+            (false, false, true, false, true, None),
+            (false, false, true, true, true, Some("until-found")),
+            (false, true, false, false, true, None),
+            (false, true, false, true, true, None),
+            (false, true, true, false, true, None),
+            (false, true, true, true, true, None),
+            (true, false, false, false, true, None),
+            (true, false, false, true, true, None),
+            (true, false, true, false, true, None),
+            (true, false, true, true, true, None),
+            (true, true, false, false, true, None),
+            (true, true, false, true, true, None),
+            (true, true, true, false, true, None),
+            (true, true, true, true, true, None),
+        ];
+
+        for (
+            is_open,
+            is_presence_mounted,
+            force_mount,
+            hidden_until_found,
+            expected_render,
+            expected_hidden,
+        ) in cases
+        {
+            assert_eq!(
+                resolve_collapsible_content_mount(
+                    is_open,
+                    is_presence_mounted,
+                    force_mount,
+                    hidden_until_found,
+                ),
+                (expected_render, expected_hidden),
+                "mismatch for is_open={is_open}, is_presence_mounted={is_presence_mounted}, force_mount={force_mount}, hidden_until_found={hidden_until_found}",
+            );
+        }
     }
 }
