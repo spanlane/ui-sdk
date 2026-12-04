@@ -623,14 +623,27 @@ impl FloatingLayer {
             ),
         };
 
+        let is_y_axis = matches!(side, PlacementSide::Top | PlacementSide::Bottom);
+        let floating_rect = Rect::new(x, y, content.width(), content.height());
+        let avail = compute_available_size(
+            side,
+            self.align,
+            self.direction,
+            floating_rect,
+            boundary,
+            self.collision_padding,
+            self.avoid_collisions && is_y_axis,
+            self.avoid_collisions && !is_y_axis,
+        );
+
         let geometry = GeometryVars::new(
             self.namespace.clone(),
             x,
             y,
             transform_origin_x,
             transform_origin_y,
-            boundary.width(),
-            boundary.height(),
+            avail.width(),
+            avail.height(),
             anchor.width(),
             anchor.height(),
             content.width(),
@@ -900,6 +913,83 @@ pub fn resolve_inline_align(align: PlacementAlign, direction: Direction) -> Plac
         (PlacementAlign::End, Direction::Rtl) => PlacementAlign::Start,
         _ => align,
     }
+}
+
+/// Computes available width and height for a floating element inside `boundary`
+/// after `collision_padding`, matching `floating-ui`'s `size` middleware math
+/// with a `0.0` floor for CSS length emission.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_available_size(
+    side: PlacementSide,
+    align: PlacementAlign,
+    direction: Direction,
+    floating_rect: Rect,
+    boundary: Rect,
+    collision_padding: f32,
+    shift_x: bool,
+    shift_y: bool,
+) -> Size {
+    let pad = collision_padding.max(0.0);
+    let b_left = boundary.x() + pad;
+    let b_top = boundary.y() + pad;
+    let b_right = boundary.right() - pad;
+    let b_bottom = boundary.bottom() - pad;
+
+    let max_clip_w = (b_right - b_left).max(0.0);
+    let max_clip_h = (b_bottom - b_top).max(0.0);
+
+    let ov_top = b_top - floating_rect.y();
+    let ov_bottom = floating_rect.bottom() - b_bottom;
+    let ov_left = b_left - floating_rect.x();
+    let ov_right = floating_rect.right() - b_right;
+
+    let is_y_axis = matches!(side, PlacementSide::Top | PlacementSide::Bottom);
+
+    let mut avail_h = match side {
+        PlacementSide::Bottom => (b_bottom - floating_rect.y()).min(max_clip_h),
+        PlacementSide::Top => (floating_rect.bottom() - b_top).min(max_clip_h),
+        PlacementSide::Left | PlacementSide::Right => {
+            if align == PlacementAlign::End {
+                (floating_rect.bottom() - b_top).min(max_clip_h)
+            } else {
+                (b_bottom - floating_rect.y()).min(max_clip_h)
+            }
+        }
+    };
+
+    let mut avail_w = match side {
+        PlacementSide::Right => (b_right - floating_rect.x()).min(max_clip_w),
+        PlacementSide::Left => (floating_rect.right() - b_left).min(max_clip_w),
+        PlacementSide::Top | PlacementSide::Bottom => {
+            let left_align = if direction == Direction::Rtl {
+                PlacementAlign::Start
+            } else {
+                PlacementAlign::End
+            };
+            if align == left_align {
+                (floating_rect.right() - b_left).min(max_clip_w)
+            } else {
+                (b_right - floating_rect.x()).min(max_clip_w)
+            }
+        }
+    };
+
+    if shift_x {
+        avail_w = max_clip_w;
+    }
+    if shift_y {
+        avail_h = max_clip_h;
+    }
+
+    if !shift_x && !shift_y && align == PlacementAlign::Center {
+        if is_y_axis {
+            avail_w = floating_rect.width() - 2.0 * ov_left.max(ov_right);
+        } else {
+            avail_h = floating_rect.height() - 2.0 * ov_top.max(ov_bottom);
+        }
+    }
+
+    Size::new(avail_w.max(0.0), avail_h.max(0.0))
 }
 
 fn default_available_size(

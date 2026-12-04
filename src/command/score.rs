@@ -1,8 +1,4 @@
-use alloc::{
-    collections::BTreeMap,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{string::String, vec::Vec};
 
 use crate::math::powi_f64;
 
@@ -29,14 +25,14 @@ fn is_space_char(c: char) -> bool {
     c.is_whitespace() || c == '-'
 }
 
+#[inline]
+fn format_char(c: char) -> char {
+    let lower = c.to_lowercase().next().unwrap_or(c);
+    if is_space_char(lower) { ' ' } else { lower }
+}
+
 fn format_chars(chars: &[char]) -> Vec<char> {
-    chars
-        .iter()
-        .map(|&c| {
-            let lower = c.to_lowercase().next().unwrap_or(c);
-            if is_space_char(lower) { ' ' } else { lower }
-        })
-        .collect()
+    chars.iter().map(|&c| format_char(c)).collect()
 }
 
 fn find_char_from(haystack: &[char], needle: char, start: usize) -> Option<usize> {
@@ -49,6 +45,7 @@ fn find_char_from(haystack: &[char], needle: char, start: usize) -> Option<usize
         .map(|offset| start + offset)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_command_score_inner(
     string: &[char],
     abbreviation: &[char],
@@ -56,7 +53,8 @@ fn compute_command_score_inner(
     lower_abbreviation: &[char],
     string_index: usize,
     abbreviation_index: usize,
-    memoized_results: &mut BTreeMap<(usize, usize), f64>,
+    cols: usize,
+    memoized_results: &mut [f64],
 ) -> f64 {
     if abbreviation_index == abbreviation.len() {
         if string_index == string.len() {
@@ -65,8 +63,13 @@ fn compute_command_score_inner(
         return PENALTY_NOT_COMPLETE;
     }
 
-    let memoize_key = (string_index, abbreviation_index);
-    if let Some(&cached) = memoized_results.get(&memoize_key) {
+    if string_index == string.len() {
+        return 0.0;
+    }
+
+    let memo_idx = string_index * cols + abbreviation_index;
+    let cached = memoized_results[memo_idx];
+    if cached >= 0.0 {
         return cached;
     }
 
@@ -82,6 +85,7 @@ fn compute_command_score_inner(
             lower_abbreviation,
             idx + 1,
             abbreviation_index + 1,
+            cols,
             memoized_results,
         );
 
@@ -136,6 +140,7 @@ fn compute_command_score_inner(
                     lower_abbreviation,
                     idx + 1,
                     abbreviation_index + 2,
+                    cols,
                     memoized_results,
                 );
                 if transposed_score * SCORE_TRANSPOSITION > score {
@@ -151,40 +156,96 @@ fn compute_command_score_inner(
         index = find_char_from(lower_string, abbreviation_char, idx + 1);
     }
 
-    memoized_results.insert(memoize_key, high_score);
+    memoized_results[memo_idx] = high_score;
     high_score
+}
+
+/// Pre-tokenized search query reused across all items in a filtering pass.
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedCommandQuery {
+    abbreviation: Vec<char>,
+    lower_abbreviation: Vec<char>,
+}
+
+impl PreparedCommandQuery {
+    pub(crate) fn new(search: &str) -> Self {
+        let abbreviation: Vec<char> = search.chars().collect();
+        let lower_abbreviation = format_chars(&abbreviation);
+        Self {
+            abbreviation,
+            lower_abbreviation,
+        }
+    }
+}
+
+/// Reusable scratch buffers for scoring many command items against one query
+/// without per-item DP table or character-buffer heap allocations.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScoreScratch {
+    string_chars: Vec<char>,
+    lower_string: Vec<char>,
+    memo: Vec<f64>,
+}
+
+impl ScoreScratch {
+    pub(crate) fn score(
+        &mut self,
+        value: &str,
+        keywords: &[String],
+        query: &PreparedCommandQuery,
+    ) -> f64 {
+        self.string_chars.clear();
+        self.lower_string.clear();
+
+        for c in value.chars() {
+            self.string_chars.push(c);
+            self.lower_string.push(format_char(c));
+        }
+        for kw in keywords {
+            self.string_chars.push(' ');
+            self.lower_string.push(' ');
+            for c in kw.chars() {
+                self.string_chars.push(c);
+                self.lower_string.push(format_char(c));
+            }
+        }
+
+        if query.abbreviation.is_empty() {
+            return if self.string_chars.is_empty() {
+                SCORE_CONTINUE_MATCH
+            } else {
+                PENALTY_NOT_COMPLETE
+            };
+        }
+
+        if self.string_chars.is_empty()
+            || find_char_from(&self.lower_string, query.lower_abbreviation[0], 0).is_none()
+        {
+            return 0.0;
+        }
+
+        let cols = query.abbreviation.len();
+        let needed = self.string_chars.len().saturating_mul(cols);
+        self.memo.clear();
+        self.memo.resize(needed, -1.0);
+
+        compute_command_score_inner(
+            &self.string_chars,
+            &query.abbreviation,
+            &self.lower_string,
+            &query.lower_abbreviation,
+            0,
+            0,
+            cols,
+            &mut self.memo,
+        )
+    }
 }
 
 /// Computes a fuzzy subsequence match score in `[0.0, 1.0]` (`1.0` = exact match,
 /// `0.0` = no match) across `value` and any additional `keywords`.
 pub fn compute_command_score(value: &str, search: &str, keywords: &[String]) -> f64 {
-    let combined = if keywords.is_empty() {
-        value.to_string()
-    } else {
-        let mut s = String::with_capacity(
-            value.len() + 1 + keywords.iter().map(|k| k.len() + 1).sum::<usize>(),
-        );
-        s.push_str(value);
-        for kw in keywords {
-            s.push(' ');
-            s.push_str(kw);
-        }
-        s
-    };
-
-    let string_chars: Vec<char> = combined.chars().collect();
-    let abbreviation_chars: Vec<char> = search.chars().collect();
-    let lower_string = format_chars(&string_chars);
-    let lower_abbreviation = format_chars(&abbreviation_chars);
-    let mut memoized = BTreeMap::new();
-
-    compute_command_score_inner(
-        &string_chars,
-        &abbreviation_chars,
-        &lower_string,
-        &lower_abbreviation,
-        0,
-        0,
-        &mut memoized,
-    )
+    let query = PreparedCommandQuery::new(search);
+    let mut scratch = ScoreScratch::default();
+    scratch.score(value, keywords, &query)
 }

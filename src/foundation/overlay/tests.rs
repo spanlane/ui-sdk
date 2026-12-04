@@ -5,9 +5,9 @@ use super::{
     FloatingReadiness, FocusGuards, FocusHistory, FocusReturnCandidates, FocusReturnMode,
     FocusScope, NestedOverlayState, OutsidePressPolicy, OverlayCoordinator, OverlayLayerSpec,
     PlacementAlign, PlacementSide, Point2D, PortalHost, Presence, PresenceController,
-    PresenceState, Rect, Rect2D, Size, StickyStrategy, TransitionStatus, create_grace_area,
-    get_convex_hull, get_exit_side_from_rect, get_padded_exit_points, is_point_in_polygon,
-    is_point_on_segment, resolve_inline_align,
+    PresenceState, Rect, Rect2D, Size, StickyStrategy, TransitionStatus, compute_available_size,
+    create_grace_area, get_convex_hull, get_exit_side_from_rect, get_padded_exit_points,
+    is_point_in_polygon, is_point_on_segment, resolve_inline_align,
 };
 use crate::foundation::shared::Direction;
 use crate::kernel::ChangeSource;
@@ -339,7 +339,7 @@ fn floating_layers_publish_namespaced_geometry_variables() {
     assert_eq!(geometry.transform_origin_x(), 26.0);
     assert_eq!(geometry.transform_origin_y(), 0.0);
     assert_eq!(geometry.available_width(), 120.0);
-    assert_eq!(geometry.available_height(), 80.0);
+    assert_eq!(geometry.available_height(), 36.0);
     assert_eq!(geometry.get("--ui-dialog-floating-x"), Some(24.0));
     assert_eq!(geometry.get("--ui-dialog-available-width"), Some(120.0));
     assert_eq!(
@@ -350,7 +350,7 @@ fn floating_layers_publish_namespaced_geometry_variables() {
             ("--ui-dialog-transform-origin-x".to_string(), 26.0),
             ("--ui-dialog-transform-origin-y".to_string(), 0.0),
             ("--ui-dialog-available-width".to_string(), 120.0),
-            ("--ui-dialog-available-height".to_string(), 80.0),
+            ("--ui-dialog-available-height".to_string(), 36.0),
             ("--ui-dialog-anchor-width".to_string(), 40.0),
             ("--ui-dialog-anchor-height".to_string(), 16.0),
             ("--ui-dialog-content-width".to_string(), 30.0),
@@ -443,7 +443,7 @@ fn geometry_vars_publish_css_values_and_compatibility_aliases() {
                 "0px".to_string(),
             ),
             ("--ui-dialog-available-width".to_string(), "120px".to_string()),
-            ("--ui-dialog-available-height".to_string(), "80px".to_string()),
+            ("--ui-dialog-available-height".to_string(), "36px".to_string()),
             ("--ui-dialog-anchor-width".to_string(), "40px".to_string()),
             ("--ui-dialog-anchor-height".to_string(), "16px".to_string()),
             ("--ui-dialog-content-width".to_string(), "30px".to_string()),
@@ -465,7 +465,7 @@ fn geometry_vars_publish_css_values_and_compatibility_aliases() {
             ),
             (
                 "--compat-popover-content-available-height".to_string(),
-                "80px".to_string(),
+                "36px".to_string(),
             ),
             (
                 "--compat-popover-trigger-width".to_string(),
@@ -629,6 +629,188 @@ fn floating_layers_keep_attached_popovers_offscreen_with_their_anchor() {
     assert!(placement.geometry().y() < 0.0);
     assert_eq!(placement.geometry().y(), -151.0);
     assert!(!placement.reference_hidden());
+}
+
+#[test]
+fn compute_available_size_and_floating_layer_cover_all_four_sides_with_offset_and_padding() {
+    let boundary = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let anchor = Rect::new(200.0, 150.0, 100.0, 40.0);
+    let content = Size::new(120.0, 60.0);
+
+    let bottom = FloatingLayer::new(PlacementSide::Bottom)
+        .with_side_offset(10.0)
+        .with_collision_padding(8.0)
+        .position_in_boundary(anchor, content, boundary);
+    assert_eq!(bottom.side(), PlacementSide::Bottom);
+    assert_eq!(bottom.geometry().available_width(), 784.0);
+    assert_eq!(bottom.geometry().available_height(), 392.0);
+
+    let top = FloatingLayer::new(PlacementSide::Top)
+        .with_side_offset(10.0)
+        .with_collision_padding(8.0)
+        .position_in_boundary(anchor, content, boundary);
+    assert_eq!(top.side(), PlacementSide::Top);
+    assert_eq!(top.geometry().available_width(), 784.0);
+    assert_eq!(top.geometry().available_height(), 132.0);
+
+    let right = FloatingLayer::new(PlacementSide::Right)
+        .with_side_offset(10.0)
+        .with_collision_padding(8.0)
+        .position_in_boundary(anchor, content, boundary);
+    assert_eq!(right.side(), PlacementSide::Right);
+    assert_eq!(right.geometry().available_width(), 482.0);
+    assert_eq!(right.geometry().available_height(), 584.0);
+
+    let left = FloatingLayer::new(PlacementSide::Left)
+        .with_side_offset(10.0)
+        .with_collision_padding(8.0)
+        .position_in_boundary(anchor, content, boundary);
+    assert_eq!(left.side(), PlacementSide::Left);
+    assert_eq!(left.geometry().available_width(), 182.0);
+    assert_eq!(left.geometry().available_height(), 584.0);
+
+    // Non-zero boundary origin is honored directly.
+    let offset_avail = compute_available_size(
+        PlacementSide::Bottom,
+        PlacementAlign::Start,
+        Direction::Ltr,
+        Rect::new(100.0, 120.0, 80.0, 50.0),
+        Rect::new(20.0, 30.0, 400.0, 300.0),
+        8.0,
+        true,
+        false,
+    );
+    assert_eq!(offset_avail, Size::new(384.0, 202.0));
+}
+
+#[test]
+fn compute_available_size_unshifted_alignment_in_ltr_and_rtl() {
+    let boundary = Rect::new(0.0, 0.0, 400.0, 300.0);
+    let anchor = Rect::new(100.0, 50.0, 60.0, 20.0);
+    let content = Size::new(80.0, 40.0);
+
+    let cases = [
+        (Direction::Ltr, PlacementAlign::Start, 290.0),
+        (Direction::Ltr, PlacementAlign::End, 150.0),
+        (Direction::Ltr, PlacementAlign::Center, 240.0),
+        (Direction::Rtl, PlacementAlign::Start, 150.0),
+        (Direction::Rtl, PlacementAlign::End, 290.0),
+        (Direction::Rtl, PlacementAlign::Center, 240.0),
+    ];
+
+    for (direction, align, expected_w) in cases {
+        let placement = FloatingLayer::new(PlacementSide::Bottom)
+            .with_align(align)
+            .with_direction(direction)
+            .with_side_offset(4.0)
+            .with_collision_padding(10.0)
+            .with_avoid_collisions(false)
+            .position_in_boundary(anchor, content, boundary);
+        assert_eq!(placement.geometry().available_width(), expected_w);
+        assert_eq!(placement.geometry().available_height(), 216.0);
+    }
+
+    let side_anchor = Rect::new(50.0, 80.0, 40.0, 40.0);
+    let side_content = Size::new(60.0, 60.0);
+    let side_cases = [
+        (PlacementAlign::Start, 210.0),
+        (PlacementAlign::End, 110.0),
+        (PlacementAlign::Center, 180.0),
+    ];
+
+    for (align, expected_h) in side_cases {
+        let placement = FloatingLayer::new(PlacementSide::Right)
+            .with_align(align)
+            .with_collision_padding(10.0)
+            .with_avoid_collisions(false)
+            .position_in_boundary(side_anchor, side_content, boundary);
+        assert_eq!(placement.geometry().available_width(), 300.0);
+        assert_eq!(placement.geometry().available_height(), expected_h);
+    }
+}
+
+#[test]
+fn compute_available_size_caps_at_max_clip_and_floors_at_zero() {
+    let boundary = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let content = Size::new(100.0, 40.0);
+
+    // Anchor scrolled past opposite (top) edge: Bottom available height caps at max_clip_h (580).
+    let scrolled_above = FloatingLayer::new(PlacementSide::Bottom)
+        .with_side_offset(10.0)
+        .with_collision_padding(10.0)
+        .position_in_boundary(Rect::new(100.0, -100.0, 80.0, 30.0), content, boundary);
+    assert_eq!(scrolled_above.geometry().available_width(), 780.0);
+    assert_eq!(scrolled_above.geometry().available_height(), 580.0);
+
+    // Anchor scrolled past opposite (bottom) edge: Top available height caps at max_clip_h (580).
+    let scrolled_below_top = FloatingLayer::new(PlacementSide::Top)
+        .with_side_offset(10.0)
+        .with_collision_padding(10.0)
+        .with_avoid_collisions(false)
+        .position_in_boundary(Rect::new(100.0, 700.0, 80.0, 30.0), content, boundary);
+    assert_eq!(scrolled_below_top.geometry().available_height(), 580.0);
+
+    // Anchor completely past bottom edge: Bottom available height floors at 0.0.
+    let past_bottom = FloatingLayer::new(PlacementSide::Bottom)
+        .with_collision_padding(10.0)
+        .with_avoid_collisions(false)
+        .position_in_boundary(Rect::new(100.0, 620.0, 80.0, 30.0), content, boundary);
+    assert_eq!(past_bottom.geometry().available_height(), 0.0);
+
+    // Anchor completely past top edge: Top available height floors at 0.0.
+    let past_top = FloatingLayer::new(PlacementSide::Top)
+        .with_collision_padding(10.0)
+        .with_avoid_collisions(false)
+        .position_in_boundary(Rect::new(100.0, -50.0, 80.0, 30.0), content, boundary);
+    assert_eq!(past_top.geometry().available_height(), 0.0);
+
+    // Padding exceeding half boundary floors both axes at 0.0.
+    let collapsed = compute_available_size(
+        PlacementSide::Bottom,
+        PlacementAlign::Start,
+        Direction::Ltr,
+        Rect::new(10.0, 10.0, 50.0, 50.0),
+        boundary,
+        500.0,
+        true,
+        false,
+    );
+    assert_eq!(collapsed, Size::new(0.0, 0.0));
+}
+
+#[test]
+fn floating_layer_flipped_side_computes_available_size_for_resolved_side() {
+    let boundary = Rect::new(0.0, 0.0, 400.0, 300.0);
+
+    // Top flips to Bottom: available_height uses resolved Bottom side (292 - 56 = 236).
+    let flipped_vertical = FloatingLayer::new(PlacementSide::Top)
+        .with_side_offset(6.0)
+        .with_collision_padding(8.0)
+        .with_avoid_collisions(true)
+        .position_in_boundary(
+            Rect::new(50.0, 20.0, 100.0, 30.0),
+            Size::new(120.0, 80.0),
+            boundary,
+        );
+    assert_eq!(flipped_vertical.side(), PlacementSide::Bottom);
+    assert_eq!(flipped_vertical.geometry().y(), 56.0);
+    assert_eq!(flipped_vertical.geometry().available_width(), 384.0);
+    assert_eq!(flipped_vertical.geometry().available_height(), 236.0);
+
+    // Left flips to Right: available_width uses resolved Right side (392 - 60 = 332).
+    let flipped_horizontal = FloatingLayer::new(PlacementSide::Left)
+        .with_side_offset(4.0)
+        .with_collision_padding(8.0)
+        .with_avoid_collisions(true)
+        .position_in_boundary(
+            Rect::new(16.0, 100.0, 40.0, 30.0),
+            Size::new(100.0, 40.0),
+            boundary,
+        );
+    assert_eq!(flipped_horizontal.side(), PlacementSide::Right);
+    assert_eq!(flipped_horizontal.geometry().x(), 60.0);
+    assert_eq!(flipped_horizontal.geometry().available_width(), 332.0);
+    assert_eq!(flipped_horizontal.geometry().available_height(), 284.0);
 }
 
 #[test]

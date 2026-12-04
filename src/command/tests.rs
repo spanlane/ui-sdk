@@ -1,4 +1,9 @@
-use alloc::{format, string::ToString, vec, vec::Vec};
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 
 use crate::foundation::{
     compose::{Slottable, project_attrs_as_child},
@@ -664,4 +669,618 @@ fn command_state_reconcile_value_after_filter_handles_keep_fallback_and_empty() 
     // Reconciling empty with empty valid list is a no-op.
     assert!(!state.reconcile_value_after_filter());
     assert_eq!(state.value, "");
+}
+
+#[test]
+fn large_registry_400_items_26_groups_score_and_visual_order_equivalence() {
+    let mut reg = CommandRegistry::new();
+    let group_names: Vec<String> = (0..26)
+        .map(|g| format!("group-{}", (b'a' + g as u8) as char))
+        .collect();
+
+    for (g_idx, g_name) in group_names.iter().enumerate() {
+        assert!(reg.register_group(
+            g_name.clone(),
+            format!("dom-g-{g_idx}"),
+            Some(format!("head-g-{g_idx}")),
+            false,
+        ));
+    }
+
+    // 400 items: 10 ungrouped + 390 distributed across 26 groups (15 per group),
+    // with some disabled items and keywords.
+    for i in 0..400usize {
+        let group = if i < 10 {
+            None
+        } else {
+            Some(group_names[(i - 10) % 26].clone())
+        };
+        let value = format!("Command Item {:03} Alpha-{}", i, (b'A' + (i % 26) as u8) as char);
+        let dom_id = format!("dom-item-{i}");
+        let disabled = i % 17 == 0;
+        let keywords = if i % 5 == 0 {
+            vec![format!("kw-{}", i % 13), "palette".to_string()]
+        } else {
+            vec![]
+        };
+        assert!(reg.register_item(value, dom_id, group, disabled, false, keywords));
+    }
+
+    assert_eq!(reg.items().len(), 400);
+    assert_eq!(reg.groups().len(), 26);
+
+    for query in ["", "alpha-c", "cmd 04", "palette", "zzzz-nomatch"] {
+        reg.recompute_filtered_default(query, true);
+
+        // Verify bit-identical scores between reusable scratch scorer and compute_command_score
+        if !query.is_empty() {
+            for item in reg.items() {
+                let expected = compute_command_score(&item.value, query, &item.keywords);
+                let actual = reg.item_score(&item.value).unwrap();
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "score mismatch for item '{}' query '{}'",
+                    item.value,
+                    query
+                );
+            }
+        }
+
+        // Compare cached queries against uncached pure fallback (querying with a clone whose
+        // rank_cache is invalidated via a no-op re-registration of the first item).
+        let mut uncached = reg.clone();
+        if let Some(first) = uncached.items().first().cloned() {
+            uncached.register_item(
+                first.value,
+                first.dom_id,
+                first.group_value,
+                first.disabled,
+                first.force_mount,
+                first.keywords,
+            );
+        }
+
+        let cached_ranked: Vec<&str> = reg
+            .ranked_visible_items(query, true)
+            .into_iter()
+            .map(|it| it.value.as_str())
+            .collect();
+        let fallback_ranked: Vec<&str> = uncached
+            .ranked_visible_items(query, true)
+            .into_iter()
+            .map(|it| it.value.as_str())
+            .collect();
+        assert_eq!(cached_ranked, fallback_ranked);
+
+        assert_eq!(
+            reg.first_valid_item(query, true).map(|it| it.value.as_str()),
+            uncached
+                .first_valid_item(query, true)
+                .map(|it| it.value.as_str())
+        );
+
+        for item in reg.items() {
+            assert_eq!(
+                reg.item_visual_order(&item.value, query, true),
+                uncached.item_visual_order(&item.value, query, true),
+            );
+            assert_eq!(
+                reg.visible_item_dom_id(&item.value, query, true),
+                uncached.visible_item_dom_id(&item.value, query, true),
+            );
+            assert_eq!(
+                reg.valid_item_dom_id(&item.value, query, true),
+                uncached.valid_item_dom_id(&item.value, query, true),
+            );
+            assert_eq!(
+                reg.first_in_group_heading_id(&item.value, query, true),
+                uncached.first_in_group_heading_id(&item.value, query, true),
+            );
+        }
+
+        for g in reg.groups() {
+            assert_eq!(
+                reg.group_visual_order(&g.value, query, true),
+                uncached.group_visual_order(&g.value, query, true),
+            );
+        }
+    }
+
+    // Verify set_group_heading updates first_in_group_heading_id live without recompute
+    reg.recompute_filtered_default("alpha-a", true);
+    let first_in_group_a = reg
+        .ranked_visible_items("alpha-a", true)
+        .into_iter()
+        .find(|it| it.group_value.as_deref() == Some("group-a"))
+        .map(|it| it.value.clone())
+        .expect("group-a should have a visible item");
+    assert_eq!(
+        reg.first_in_group_heading_id(&first_in_group_a, "alpha-a", true),
+        Some("head-g-0")
+    );
+    reg.set_group_heading("group-a", Some("head-g-0-live".into()));
+    assert_eq!(
+        reg.first_in_group_heading_id(&first_in_group_a, "alpha-a", true),
+        Some("head-g-0-live")
+    );
+}
+
+#[test]
+fn swap_remove_unregister_preserves_index_and_monotonic_order() {
+    let mut reg = CommandRegistry::new();
+    reg.register_group("g1".into(), "dom-g1".into(), Some("h1".into()), false);
+    reg.register_group("g2".into(), "dom-g2".into(), Some("h2".into()), false);
+    reg.register_group("g3".into(), "dom-g3".into(), Some("h3".into()), false);
+
+    for (i, name) in ["first", "second", "third", "fourth", "fifth"]
+        .iter()
+        .enumerate()
+    {
+        reg.register_item(
+            (*name).into(),
+            format!("dom-{i}"),
+            Some(if i < 2 { "g1" } else if i < 4 { "g2" } else { "g3" }.into()),
+            false,
+            false,
+            vec![],
+        );
+    }
+
+    // Remove first, middle, and last items to exercise swap_remove fixup paths
+    assert!(reg.unregister_item("first"));
+    assert!(!reg.unregister_item("first"));
+    assert!(reg.unregister_item("third"));
+    assert!(reg.unregister_item("fifth"));
+
+    // Remaining items should still be addressable via index and keep monotonic registration order
+    assert_eq!(reg.item_dom_id("first"), None);
+    assert_eq!(reg.item_dom_id("second"), Some("dom-1"));
+    assert_eq!(reg.item_dom_id("fourth"), Some("dom-3"));
+
+    // Update moved item ("fourth" was swapped into earlier slot)
+    assert!(!reg.register_item(
+        "fourth".into(),
+        "dom-3-updated".into(),
+        Some("g2".into()),
+        false,
+        false,
+        vec![],
+    ));
+    assert_eq!(reg.item_dom_id("fourth"), Some("dom-3-updated"));
+
+    reg.recompute_filtered_default("", true);
+    let ordered: Vec<&str> = reg
+        .ranked_visible_items("", true)
+        .into_iter()
+        .map(|it| it.value.as_str())
+        .collect();
+    assert_eq!(ordered, vec!["second", "fourth"]);
+
+    // Unregister first and last groups, verify middle group remains indexed
+    assert!(reg.unregister_group("g1"));
+    assert!(!reg.unregister_group("g1"));
+    assert!(reg.unregister_group("g3"));
+    assert_eq!(reg.group_by_value("g1"), None);
+    assert_eq!(
+        reg.group_by_value("g2").map(|g| g.dom_id.as_str()),
+        Some("dom-g2")
+    );
+    assert_eq!(reg.group_by_value("g3"), None);
+}
+
+#[test]
+fn empty_force_mount_group_receives_visual_order_when_filtering() {
+    let mut reg = CommandRegistry::new();
+    reg.register_group("empty-pinned".into(), "g-ep".into(), Some("h-ep".into()), true);
+    reg.register_group("regular".into(), "g-reg".into(), Some("h-reg".into()), false);
+    reg.register_item(
+        "Calculator".into(),
+        "i-calc".into(),
+        Some("regular".into()),
+        false,
+        false,
+        vec![],
+    );
+    reg.register_item(
+        "UngroupedMatch".into(),
+        "i-ung".into(),
+        None,
+        false,
+        false,
+        vec!["calc".into()],
+    );
+
+    reg.recompute_filtered_default("calc", true);
+
+    // 1 visible ungrouped item -> order 0; "regular" has max_score > 0 -> order 1;
+    // "empty-pinned" has max_score 0.0 -> order 2.
+    assert_eq!(reg.item_visual_order("UngroupedMatch", "calc", true), Some(0));
+    assert_eq!(reg.group_visual_order("regular", "calc", true), Some(1));
+    assert_eq!(reg.group_visual_order("empty-pinned", "calc", true), Some(2));
+
+    // When nothing matches at all, empty-pinned still receives visual order 0
+    reg.recompute_filtered_default("zzzz", true);
+    assert_eq!(reg.group_visual_order("regular", "zzzz", true), None);
+    assert_eq!(reg.group_visual_order("empty-pinned", "zzzz", true), Some(0));
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn command_registry_serde_roundtrip_and_lazy_reindex() {
+    use alloc::boxed::Box;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug)]
+    struct TestSerdeError(String);
+
+    impl core::fmt::Display for TestSerdeError {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl core::error::Error for TestSerdeError {}
+
+    impl serde::ser::Error for TestSerdeError {
+        fn custom<T: core::fmt::Display>(msg: T) -> Self {
+            Self(format!("{msg}"))
+        }
+    }
+
+    impl serde::de::Error for TestSerdeError {
+        fn custom<T: core::fmt::Display>(msg: T) -> Self {
+            Self(format!("{msg}"))
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    enum TestValue {
+        Bool(bool),
+        U64(u64),
+        F64(f64),
+        Str(String),
+        Option(Option<Box<TestValue>>),
+        Seq(Vec<TestValue>),
+        Map(Vec<(TestValue, TestValue)>),
+    }
+
+    struct TestSerializer;
+    struct SeqSer(Vec<TestValue>);
+    struct MapSer {
+        entries: Vec<(TestValue, TestValue)>,
+        pending_key: Option<TestValue>,
+    }
+
+    impl serde::ser::SerializeSeq for SeqSer {
+        type Ok = TestValue;
+        type Error = TestSerdeError;
+        fn serialize_element<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), Self::Error> {
+            self.0.push(v.serialize(TestSerializer)?);
+            Ok(())
+        }
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::Seq(self.0))
+        }
+    }
+
+    impl serde::ser::SerializeMap for MapSer {
+        type Ok = TestValue;
+        type Error = TestSerdeError;
+        fn serialize_key<T: ?Sized + Serialize>(&mut self, k: &T) -> Result<(), Self::Error> {
+            self.pending_key = Some(k.serialize(TestSerializer)?);
+            Ok(())
+        }
+        fn serialize_value<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), Self::Error> {
+            let k = self
+                .pending_key
+                .take()
+                .ok_or_else(|| TestSerdeError("missing key".into()))?;
+            self.entries.push((k, v.serialize(TestSerializer)?));
+            Ok(())
+        }
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::Map(self.entries))
+        }
+    }
+
+    impl serde::ser::SerializeStruct for MapSer {
+        type Ok = TestValue;
+        type Error = TestSerdeError;
+        fn serialize_field<T: ?Sized + Serialize>(
+            &mut self,
+            key: &'static str,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            self.entries
+                .push((TestValue::Str(key.into()), value.serialize(TestSerializer)?));
+            Ok(())
+        }
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::Map(self.entries))
+        }
+    }
+
+    impl serde::Serializer for TestSerializer {
+        type Ok = TestValue;
+        type Error = TestSerdeError;
+        type SerializeSeq = SeqSer;
+        type SerializeTuple = serde::ser::Impossible<TestValue, TestSerdeError>;
+        type SerializeTupleStruct = serde::ser::Impossible<TestValue, TestSerdeError>;
+        type SerializeTupleVariant = serde::ser::Impossible<TestValue, TestSerdeError>;
+        type SerializeMap = MapSer;
+        type SerializeStruct = MapSer;
+        type SerializeStructVariant = serde::ser::Impossible<TestValue, TestSerdeError>;
+
+        fn serialize_bool(self, v: bool) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::Bool(v))
+        }
+        fn serialize_i8(self, v: i8) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::U64(v as u64))
+        }
+        fn serialize_i16(self, v: i16) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::U64(v as u64))
+        }
+        fn serialize_i32(self, v: i32) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::U64(v as u64))
+        }
+        fn serialize_i64(self, v: i64) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::U64(v as u64))
+        }
+        fn serialize_u8(self, v: u8) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::U64(v as u64))
+        }
+        fn serialize_u16(self, v: u16) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::U64(v as u64))
+        }
+        fn serialize_u32(self, v: u32) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::U64(v as u64))
+        }
+        fn serialize_u64(self, v: u64) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::U64(v))
+        }
+        fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::F64(v as f64))
+        }
+        fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::F64(v))
+        }
+        fn serialize_char(self, v: char) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::Str(format!("{v}")))
+        }
+        fn serialize_str(self, v: &str) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::Str(v.into()))
+        }
+        fn serialize_bytes(self, _v: &[u8]) -> Result<Self::Ok, Self::Error> {
+            Err(TestSerdeError("unsupported bytes".into()))
+        }
+        fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::Option(None))
+        }
+        fn serialize_some<T: ?Sized + Serialize>(self, v: &T) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::Option(Some(Box::new(v.serialize(self)?))))
+        }
+        fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+            Err(TestSerdeError("unsupported unit".into()))
+        }
+        fn serialize_unit_struct(self, _name: &'static str) -> Result<Self::Ok, Self::Error> {
+            Err(TestSerdeError("unsupported unit_struct".into()))
+        }
+        fn serialize_unit_variant(
+            self,
+            _name: &'static str,
+            _idx: u32,
+            variant: &'static str,
+        ) -> Result<Self::Ok, Self::Error> {
+            Ok(TestValue::Str(variant.into()))
+        }
+        fn serialize_newtype_struct<T: ?Sized + Serialize>(
+            self,
+            _name: &'static str,
+            value: &T,
+        ) -> Result<Self::Ok, Self::Error> {
+            value.serialize(self)
+        }
+        fn serialize_newtype_variant<T: ?Sized + Serialize>(
+            self,
+            _name: &'static str,
+            _idx: u32,
+            _variant: &'static str,
+            _value: &T,
+        ) -> Result<Self::Ok, Self::Error> {
+            Err(TestSerdeError("unsupported newtype_variant".into()))
+        }
+        fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+            Ok(SeqSer(Vec::with_capacity(len.unwrap_or(0))))
+        }
+        fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+            Err(TestSerdeError("unsupported tuple".into()))
+        }
+        fn serialize_tuple_struct(
+            self,
+            _name: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+            Err(TestSerdeError("unsupported tuple_struct".into()))
+        }
+        fn serialize_tuple_variant(
+            self,
+            _name: &'static str,
+            _idx: u32,
+            _variant: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+            Err(TestSerdeError("unsupported tuple_variant".into()))
+        }
+        fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+            Ok(MapSer {
+                entries: Vec::with_capacity(len.unwrap_or(0)),
+                pending_key: None,
+            })
+        }
+        fn serialize_struct(
+            self,
+            _name: &'static str,
+            len: usize,
+        ) -> Result<Self::SerializeStruct, Self::Error> {
+            Ok(MapSer {
+                entries: Vec::with_capacity(len),
+                pending_key: None,
+            })
+        }
+        fn serialize_struct_variant(
+            self,
+            _name: &'static str,
+            _idx: u32,
+            _variant: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeStructVariant, Self::Error> {
+            Err(TestSerdeError("unsupported struct_variant".into()))
+        }
+    }
+
+    struct TestSeqAccess(alloc::vec::IntoIter<TestValue>);
+    impl<'de> serde::de::SeqAccess<'de> for TestSeqAccess {
+        type Error = TestSerdeError;
+        fn next_element_seed<T: serde::de::DeserializeSeed<'de>>(
+            &mut self,
+            seed: T,
+        ) -> Result<Option<T::Value>, Self::Error> {
+            match self.0.next() {
+                Some(v) => seed.deserialize(v).map(Some),
+                None => Ok(None),
+            }
+        }
+    }
+
+    struct TestMapAccess {
+        iter: alloc::vec::IntoIter<(TestValue, TestValue)>,
+        pending_val: Option<TestValue>,
+    }
+    impl<'de> serde::de::MapAccess<'de> for TestMapAccess {
+        type Error = TestSerdeError;
+        fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+            &mut self,
+            seed: K,
+        ) -> Result<Option<K::Value>, Self::Error> {
+            match self.iter.next() {
+                Some((k, v)) => {
+                    self.pending_val = Some(v);
+                    seed.deserialize(k).map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+        fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+            &mut self,
+            seed: V,
+        ) -> Result<V::Value, Self::Error> {
+            let v = self
+                .pending_val
+                .take()
+                .ok_or_else(|| TestSerdeError("missing map value".into()))?;
+            seed.deserialize(v)
+        }
+    }
+
+    impl<'de> serde::Deserializer<'de> for TestValue {
+        type Error = TestSerdeError;
+
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+            self,
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            match self {
+                TestValue::Bool(b) => visitor.visit_bool(b),
+                TestValue::U64(n) => visitor.visit_u64(n),
+                TestValue::F64(f) => visitor.visit_f64(f),
+                TestValue::Str(s) => visitor.visit_string(s),
+                TestValue::Option(Some(v)) => visitor.visit_some(*v),
+                TestValue::Option(None) => visitor.visit_none(),
+                TestValue::Seq(items) => visitor.visit_seq(TestSeqAccess(items.into_iter())),
+                TestValue::Map(entries) => visitor.visit_map(TestMapAccess {
+                    iter: entries.into_iter(),
+                    pending_val: None,
+                }),
+            }
+        }
+
+        fn deserialize_option<V: serde::de::Visitor<'de>>(
+            self,
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            match self {
+                TestValue::Option(Some(v)) => visitor.visit_some(*v),
+                TestValue::Option(None) => visitor.visit_none(),
+                other => visitor.visit_some(other),
+            }
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    let mut reg = CommandRegistry::new();
+    reg.register_group("g1".into(), "dom-g1".into(), Some("h1".into()), false);
+    reg.register_item(
+        "Calendar".into(),
+        "dom-cal".into(),
+        Some("g1".into()),
+        false,
+        false,
+        vec!["date".into()],
+    );
+    reg.register_item(
+        "Calculator".into(),
+        "dom-calc".into(),
+        Some("g1".into()),
+        false,
+        false,
+        vec!["math".into()],
+    );
+    reg.recompute_filtered_default("calc", true);
+
+    let serialized = reg.serialize(TestSerializer).expect("serialize registry");
+    // Verify skipped cache/index fields are absent from wire representation
+    if let TestValue::Map(ref entries) = serialized {
+        let keys: Vec<&str> = entries
+            .iter()
+            .filter_map(|(k, _)| match k {
+                TestValue::Str(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keys, vec!["items", "groups", "filtered", "next_order"]);
+    } else {
+        panic!("expected struct map representation");
+    }
+
+    let mut roundtripped =
+        CommandRegistry::deserialize(serialized).expect("deserialize registry");
+    assert_eq!(roundtripped, reg);
+
+    // Immediately after deserialize (before any &mut call), read queries work via fallback
+    assert_eq!(roundtripped.item_dom_id("Calculator"), Some("dom-calc"));
+    assert_eq!(
+        roundtripped.visible_item_dom_id("Calculator", "calc", true),
+        Some("dom-calc")
+    );
+    assert_eq!(
+        roundtripped.item_visual_order("Calculator", "calc", true),
+        Some(0)
+    );
+    assert_eq!(
+        roundtripped.group_visual_order("g1", "calc", true),
+        Some(0)
+    );
+
+    // Mutations lazily rebuild indices and work cleanly
+    assert!(roundtripped.unregister_item("Calendar"));
+    assert_eq!(roundtripped.item_dom_id("Calendar"), None);
+    assert_eq!(roundtripped.item_dom_id("Calculator"), Some("dom-calc"));
+    roundtripped.recompute_filtered_default("calc", true);
+    assert_eq!(roundtripped.filtered().count, 1);
 }
