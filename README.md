@@ -4,9 +4,9 @@
 
 [![Crates.io](https://img.shields.io/crates/v/ui-sdk.svg)](https://crates.io/crates/ui-sdk)
 [![docs.rs](https://docs.rs/ui-sdk/badge.svg)](https://docs.rs/ui-sdk)
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/techton7/ui-sdk/blob/main/LICENSE-MIT)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/spanlane/ui-sdk/blob/main/LICENSE-MIT)
 
-> **Disclaimer**: `ui-sdk` is an independent pure-Rust open-source project by `techton7`. It is **not** affiliated with, endorsed by, sponsored by, or derived from Vercel or Vercel Labs' TypeScript `@ui-sdk/*` packages.
+> **Disclaimer**: `ui-sdk` is an independent pure-Rust open-source project by `spanlane`. It is **not** affiliated with, endorsed by, sponsored by, or derived from Vercel or Vercel Labs' TypeScript `@ui-sdk/*` packages.
 
 ## Overview
 
@@ -78,7 +78,7 @@ ui-sdk = { version = "0.2", default-features = false, features = ["overlays"] }
 
 Dual-licensed under either of:
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/techton7/ui-sdk/blob/main/LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](https://github.com/techton7/ui-sdk/blob/main/LICENSE-MIT))
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/spanlane/ui-sdk/blob/main/LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](https://github.com/spanlane/ui-sdk/blob/main/LICENSE-MIT))
 
 at your option.
