@@ -89,6 +89,28 @@ impl<TMeta, TInstant: Copy> ToastQueueItem<TMeta, TInstant> {
     }
 }
 
+/// Outcome of applying an in-place update to a queued toast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct ToastUpdateOutcome {
+    /// Whether a matching toast was found and updated.
+    pub updated: bool,
+    /// Current generation of the toast after applying the update.
+    pub generation: u64,
+    /// Whether the host runtime must arm a fresh auto-dismiss countdown timer
+    /// (for example when transitioning out of `ToastType::Loading`, changing `duration`,
+    /// or resurrecting from `ToastPhase::Dismissing`).
+    pub should_arm_timer: bool,
+}
+
+impl ToastUpdateOutcome {
+    pub const NOT_FOUND: Self = Self {
+        updated: false,
+        generation: 0,
+        should_arm_timer: false,
+    };
+}
+
 /// Pure host-agnostic toast queue managing ordering, resurrection, height jitter damping,
 /// viewport pointer press sequencing, pause/resume countdown accounting, and expand precedence.
 ///
@@ -96,6 +118,7 @@ impl<TMeta, TInstant: Copy> ToastQueueItem<TMeta, TInstant> {
 /// only when countdown state actually changed.
 #[derive(Clone, Debug)]
 pub struct ToastQueue<TMeta, TInstant> {
+    pub toaster_id: Option<String>,
     pub toasts: Vec<ToastQueueItem<TMeta, TInstant>>,
     pub toast_heights: BTreeMap<ToastId, f64>,
     pub config: ToastConfig,
@@ -120,9 +143,21 @@ impl<TMeta, TInstant> ToastQueue<TMeta, TInstant> {
         Self::with_config(ToastConfig::default())
     }
 
+    pub fn with_toaster_id(toaster_id: impl Into<String>) -> Self {
+        let normalized = toaster_id.into();
+        let toaster_id = (!normalized.is_empty()).then_some(normalized);
+        Self::with_config_and_toaster_id(ToastConfig::default(), toaster_id)
+    }
+
     pub fn with_config(config: ToastConfig) -> Self {
+        Self::with_config_and_toaster_id(config, None)
+    }
+
+    pub fn with_config_and_toaster_id(config: ToastConfig, toaster_id: Option<String>) -> Self {
         let expanded = config.expand;
+        let toaster_id = toaster_id.filter(|id| !id.is_empty());
         Self {
+            toaster_id,
             toasts: Vec::new(),
             toast_heights: BTreeMap::new(),
             config,
@@ -135,6 +170,12 @@ impl<TMeta, TInstant> ToastQueue<TMeta, TInstant> {
             pointer_down_seq: 0,
             deferred_hover_leave: false,
         }
+    }
+
+    /// Returns the optional isolation identifier bound to this toast queue.
+    #[inline]
+    pub fn toaster_id(&self) -> Option<&str> {
+        self.toaster_id.as_deref()
     }
 
     pub fn begin_viewport_pointer_press(&mut self) -> u64 {
@@ -203,9 +244,75 @@ impl<TMeta, TInstant> ToastQueue<TMeta, TInstant> {
             .map(|(idx, item)| (item, idx < self.config.visible_toasts))
             .collect()
     }
+
+    /// Evaluates visibility for queued toasts matching `predicate` without dropping any items.
+    ///
+    /// Visibility (`idx < self.config.visible_toasts`) is computed strictly within the filtered slice.
+    pub fn visible_items_filtered<F>(
+        &self,
+        mut predicate: F,
+    ) -> Vec<(&ToastQueueItem<TMeta, TInstant>, bool)>
+    where
+        F: FnMut(&ToastQueueItem<TMeta, TInstant>) -> bool,
+    {
+        self.toasts
+            .iter()
+            .filter(|item| predicate(item))
+            .enumerate()
+            .map(|(idx, item)| (item, idx < self.config.visible_toasts))
+            .collect()
+    }
 }
 
 impl<TMeta, TInstant: ToastClockInstant> ToastQueue<TMeta, TInstant> {
+    /// Applies an in-place update to an existing toast, incrementing `content_generation` and
+    /// reconciling timer countdown metadata when transitioning out of `ToastType::Loading`,
+    /// into `ToastType::Loading`, changing `duration`, or resurrecting from `ToastPhase::Dismissing`.
+    pub fn update_with<F: FnOnce(&mut ToastQueueItem<TMeta, TInstant>)>(
+        &mut self,
+        id: ToastId,
+        now: TInstant,
+        updater: F,
+    ) -> ToastUpdateOutcome {
+        let Some(item) = self.toasts.iter_mut().find(|t| t.id == id) else {
+            return ToastUpdateOutcome::NOT_FOUND;
+        };
+
+        let prev_type = item.toast_type;
+        let prev_phase = item.phase;
+        let prev_duration = item.duration;
+
+        updater(item);
+        item.content_generation = item.content_generation.wrapping_add(1);
+
+        let exited_loading =
+            prev_type == ToastType::Loading && item.toast_type != ToastType::Loading;
+        let entered_loading =
+            prev_type != ToastType::Loading && item.toast_type == ToastType::Loading;
+        let duration_changed =
+            item.toast_type != ToastType::Loading && item.duration != prev_duration;
+        let resurrected =
+            prev_phase == ToastPhase::Dismissing && item.phase == ToastPhase::Active;
+
+        let should_arm_timer = if exited_loading || duration_changed || resurrected {
+            item.generation = item.generation.wrapping_add(1);
+            item.remaining_duration = item.duration;
+            item.last_started_at = now;
+            item.paused_at = if self.paused { Some(now) } else { None };
+            item.phase == ToastPhase::Active && item.toast_type != ToastType::Loading
+        } else if entered_loading {
+            item.generation = item.generation.wrapping_add(1);
+            false
+        } else {
+            false
+        };
+
+        ToastUpdateOutcome {
+            updated: true,
+            generation: item.generation,
+            should_arm_timer,
+        }
+    }
     /// Clears transient hover, focus, and swipe interaction state when no active toasts remain.
     /// Returns `timers_dirty`.
     pub fn clear_interaction_if_queue_empty(&mut self, now: TInstant) -> bool {

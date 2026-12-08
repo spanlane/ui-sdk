@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::kernel::PreventableEvent;
 
-pub const TOAST_PARTS: [ToastPart; 7] = [
+pub const TOAST_PARTS: [ToastPart; 8] = [
     ToastPart::Provider,
+    ToastPart::Portal,
     ToastPart::Viewport,
     ToastPart::Root,
     ToastPart::Title,
@@ -24,6 +25,7 @@ pub const TOAST_PARTS: [ToastPart; 7] = [
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum ToastPart {
     Provider,
+    Portal,
     Viewport,
     Root,
     Title,
@@ -36,6 +38,7 @@ impl ToastPart {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Provider => "provider",
+            Self::Portal => "portal",
             Self::Viewport => "viewport",
             Self::Root => "root",
             Self::Title => "title",
