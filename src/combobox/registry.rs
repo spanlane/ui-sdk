@@ -3,7 +3,9 @@ use alloc::{collections::BTreeMap, string::String, vec::Vec};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::types::{ComboboxFilterMode, ComboboxItemData, ComboboxRegisteredItem};
+use super::types::{
+    ComboboxFilterMode, ComboboxItemData, ComboboxRegisteredItem, matches_item_query,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -32,6 +34,17 @@ impl ComboboxOptionRegistry {
         dom_id: impl Into<String>,
         disabled: bool,
     ) {
+        self.register_with_group(value, label, dom_id, disabled, None);
+    }
+
+    pub fn register_with_group(
+        &mut self,
+        value: impl Into<String>,
+        label: impl Into<String>,
+        dom_id: impl Into<String>,
+        disabled: bool,
+        group_id: Option<String>,
+    ) {
         let value = value.into();
         let label = label.into();
         let dom_id = dom_id.into();
@@ -47,6 +60,7 @@ impl ComboboxOptionRegistry {
             existing.label = label;
             existing.dom_id = dom_id;
             existing.disabled = disabled;
+            existing.group_id = group_id;
             return;
         }
 
@@ -58,6 +72,7 @@ impl ComboboxOptionRegistry {
             dom_id,
             disabled,
             order,
+            group_id,
         });
     }
 
@@ -139,15 +154,68 @@ impl ComboboxOptionRegistry {
     }
 
     /// Filters registered items case-insensitively against `query` using `mode`,
-    /// checking both item `label` and `value`. An empty/whitespace query returns all items.
+    /// checking both item `label` and `value`. An empty/whitespace query or
+    /// `ComboboxFilterMode::None` returns all items.
     pub fn filtered_items(
         &self,
         query: &str,
         mode: ComboboxFilterMode,
     ) -> Vec<&ComboboxRegisteredItem> {
-        self.filter_with(query, |item, trimmed_query| {
-            mode.matches_query(&item.label, trimmed_query)
-                || mode.matches_query(&item.value, trimmed_query)
+        self.filtered_items_for(query, true, mode)
+    }
+
+    /// Filters registered items respecting `should_filter` and `mode`.
+    /// When `should_filter` is `false`, `mode` is `ComboboxFilterMode::None`, or `query` is blank,
+    /// all registered items are returned in registration order.
+    pub fn filtered_items_for(
+        &self,
+        query: &str,
+        should_filter: bool,
+        mode: ComboboxFilterMode,
+    ) -> Vec<&ComboboxRegisteredItem> {
+        if !should_filter || mode.is_none() || query.trim().is_empty() {
+            return self.items.iter().collect();
+        }
+        self.items
+            .iter()
+            .filter(|item| matches_item_query(&item.value, &item.label, query, should_filter, mode))
+            .collect()
+    }
+
+    /// Returns the count of currently visible items matching `query` under `should_filter` and `mode`.
+    pub fn visible_count_for(
+        &self,
+        query: &str,
+        should_filter: bool,
+        mode: ComboboxFilterMode,
+    ) -> usize {
+        if !should_filter || mode.is_none() || query.trim().is_empty() {
+            return self.items.len();
+        }
+        self.items
+            .iter()
+            .filter(|item| matches_item_query(&item.value, &item.label, query, should_filter, mode))
+            .count()
+    }
+
+    /// Returns `true` when at least one registered item belongs to `group_id`.
+    pub fn has_items_in_group(&self, group_id: &str) -> bool {
+        self.items
+            .iter()
+            .any(|item| item.group_id.as_deref() == Some(group_id))
+    }
+
+    /// Returns `true` when at least one visible item belonging to `group_id` matches `query`.
+    pub fn has_visible_items_in_group(
+        &self,
+        group_id: &str,
+        query: &str,
+        should_filter: bool,
+        mode: ComboboxFilterMode,
+    ) -> bool {
+        self.items.iter().any(|item| {
+            item.group_id.as_deref() == Some(group_id)
+                && matches_item_query(&item.value, &item.label, query, should_filter, mode)
         })
     }
 

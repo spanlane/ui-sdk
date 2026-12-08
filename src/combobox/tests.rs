@@ -10,20 +10,21 @@ use crate::{
 
 use super::{
     attrs::{
-        ComboboxContentAttrs, ComboboxGroupAttrs, ComboboxGroupHeadingAttrs, ComboboxInputAttrs,
-        ComboboxItemAttrs, ComboboxScrollButtonAttrs, ComboboxTriggerAttrs, ComboboxViewportAttrs,
+        ComboboxContentAttrs, ComboboxEmptyAttrs, ComboboxGroupAttrs, ComboboxGroupHeadingAttrs,
+        ComboboxInputAttrs, ComboboxItemAttrs, ComboboxScrollButtonAttrs, ComboboxTriggerAttrs,
+        ComboboxViewportAttrs,
     },
     registry::ComboboxOptionRegistry,
     relationships::ComboboxRelationships,
     state::{
         ComboboxKeyOutcome, ComboboxQueryFreeze, ComboboxState, apply_multiple_toggle,
         apply_single_toggle, compute_viewport_scroll_target, resolve_filter_highlight,
-        resolve_input_keydown, should_bypass_filtering,
+        resolve_input_keydown, resolve_input_keydown_in_items, should_bypass_filtering,
     },
     types::{
         COMBOBOX_PARTS, ComboboxAutoHighlight, ComboboxDismissPolicy, ComboboxFilterMode,
-        ComboboxItemData, ComboboxMode, ComboboxNavKey, ComboboxPart, ComboboxScrollAlignment,
-        matches_query,
+        ComboboxItemData, ComboboxMode, ComboboxNavKey, ComboboxPart, ComboboxRegisteredItem,
+        ComboboxScrollAlignment, matches_item_query, matches_query,
     },
 };
 
@@ -42,8 +43,9 @@ fn sample_registry(count: usize) -> ComboboxOptionRegistry {
 
 #[test]
 fn parts_and_relationships_are_deterministic() {
-    assert_eq!(COMBOBOX_PARTS.len(), 14);
+    assert_eq!(COMBOBOX_PARTS.len(), 15);
     assert_eq!(ComboboxPart::Input.as_str(), "input");
+    assert_eq!(ComboboxPart::Empty.as_str(), "empty");
     assert_eq!(ComboboxPart::GroupHeading.as_str(), "group-heading");
     assert_eq!(ComboboxPart::ScrollUpButton.as_str(), "scroll-up-button");
     assert_eq!(ComboboxPart::ScrollDownButton.as_str(), "scroll-down-button");
@@ -56,6 +58,7 @@ fn parts_and_relationships_are_deterministic() {
     assert_eq!(rels.trigger_id(), scope.qualify("trigger"));
     assert_eq!(rels.content_id(), scope.qualify("content"));
     assert_eq!(rels.viewport_id(), scope.qualify("viewport"));
+    assert_eq!(rels.empty_id(), scope.qualify("empty"));
     assert_eq!(rels.group_id("citrus"), scope.qualify("group-citrus"));
     assert_eq!(
         rels.group_heading_id("citrus"),
@@ -795,4 +798,157 @@ fn filter_modes_bypass_auto_highlight_and_query_freeze_invariants() {
     assert!(!freeze.is_frozen());
     assert!(!freeze.query_changed_after_open());
     assert_eq!(freeze.effective_query(false, ""), "");
+}
+
+#[test]
+fn empty_attrs_filter_mode_none_group_ids_and_filtered_keydown_contracts() {
+    // Empty attrs & data_empty on Content/Viewport/Group
+    let content_non_empty = ComboboxContentAttrs::new(
+        "ct",
+        ComboboxMode::Single,
+        true,
+        PlacementSide::Bottom,
+        PlacementAlign::Start,
+    );
+    assert!(!content_non_empty.is_empty());
+    assert_eq!(content_non_empty.data_empty(), None);
+
+    let content_empty = content_non_empty.with_empty(true);
+    assert!(content_empty.is_empty());
+    assert_eq!(content_empty.data_empty(), Some(""));
+
+    let vp_empty = ComboboxViewportAttrs::new("vp").with_empty(true);
+    assert!(vp_empty.is_empty());
+    assert_eq!(vp_empty.data_empty(), Some(""));
+
+    let empty_attrs = ComboboxEmptyAttrs::new("emp");
+    assert_eq!(empty_attrs.id(), "emp");
+    assert_eq!(empty_attrs.role(), "presentation");
+    assert!(empty_attrs.is_empty());
+    assert_eq!(empty_attrs.data_empty(), Some(""));
+    assert_eq!(empty_attrs.with_empty(false).data_empty(), None);
+
+    let group_empty = ComboboxGroupAttrs::new("grp", None).with_empty(true);
+    assert!(group_empty.is_empty());
+    assert_eq!(group_empty.data_empty(), Some(""));
+
+    // FilterMode::None and should_filter = false disable built-in filtering
+    assert_eq!(ComboboxFilterMode::None.as_str(), "none");
+    assert!(ComboboxFilterMode::None.is_none());
+    assert!(matches_query("Apple", "zzz", ComboboxFilterMode::None));
+    assert!(matches_item_query(
+        "apple",
+        "Apple",
+        "zzz",
+        false,
+        ComboboxFilterMode::Contains
+    ));
+    assert!(matches_item_query(
+        "apple",
+        "Apple",
+        "zzz",
+        true,
+        ComboboxFilterMode::None
+    ));
+    assert!(!matches_item_query(
+        "apple",
+        "Apple",
+        "zzz",
+        true,
+        ComboboxFilterMode::Contains
+    ));
+
+    let state = ComboboxState::new().with_should_filter(false);
+    assert!(!state.should_filter());
+
+    // Group registration and visibility tracking
+    let mut reg = ComboboxOptionRegistry::new();
+    reg.register_with_group("apple", "Apple", "i-1", false, Some("fruits".into()));
+    reg.register_with_group("banana", "Banana", "i-2", true, Some("fruits".into()));
+    reg.register_with_group("carrot", "Carrot", "i-3", false, Some("veggies".into()));
+    assert_eq!(
+        ComboboxRegisteredItem::new("x", "X", "i-x", false, 0)
+            .with_group_id(Some("g".into()))
+            .group_id
+            .as_deref(),
+        Some("g")
+    );
+    assert!(reg.has_items_in_group("fruits"));
+    assert!(!reg.has_items_in_group("unknown"));
+    assert!(reg.has_visible_items_in_group("fruits", "app", true, ComboboxFilterMode::Contains));
+    assert!(!reg.has_visible_items_in_group("veggies", "app", true, ComboboxFilterMode::Contains));
+    assert_eq!(
+        reg.visible_count_for("zzz", true, ComboboxFilterMode::Contains),
+        0
+    );
+    assert_eq!(
+        reg.visible_count_for("zzz", false, ComboboxFilterMode::Contains),
+        3
+    );
+    assert_eq!(
+        reg.visible_count_for("zzz", true, ComboboxFilterMode::None),
+        3
+    );
+
+    // Filtered-slice keyboard navigation never highlights or selects hidden items
+    let empty_slice = reg.filtered_items_for("zzz", true, ComboboxFilterMode::Contains);
+    assert!(empty_slice.is_empty());
+
+    let down_empty = resolve_input_keydown_in_items(
+        &empty_slice,
+        true,
+        Some("apple"),
+        None,
+        ComboboxNavKey::ArrowDown,
+        false,
+        false,
+        false,
+        true,
+    );
+    assert!(down_empty.prevent_default);
+    assert_eq!(down_empty.next_highlighted, Some(None));
+
+    let enter_hidden = resolve_input_keydown_in_items(
+        &empty_slice,
+        true,
+        Some("apple"),
+        None,
+        ComboboxNavKey::Enter,
+        false,
+        false,
+        false,
+        true,
+    );
+    assert!(!enter_hidden.trigger_select);
+
+    // Filtered-slice navigation navigates strictly within visible enabled matches
+    let only_carrot = reg.filtered_items_for("car", true, ComboboxFilterMode::Contains);
+    assert_eq!(only_carrot.len(), 1);
+    let down_filtered = resolve_input_keydown_in_items(
+        &only_carrot,
+        true,
+        None,
+        None,
+        ComboboxNavKey::ArrowDown,
+        false,
+        false,
+        false,
+        true,
+    );
+    assert_eq!(
+        down_filtered.next_highlighted,
+        Some(Some("carrot".to_string()))
+    );
+    let enter_visible = resolve_input_keydown_in_items(
+        &only_carrot,
+        true,
+        Some("carrot"),
+        None,
+        ComboboxNavKey::Enter,
+        false,
+        false,
+        false,
+        true,
+    );
+    assert!(enter_visible.trigger_select);
 }

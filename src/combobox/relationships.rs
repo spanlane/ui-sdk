@@ -10,6 +10,7 @@ pub struct ComboboxRelationships {
     trigger_id: String,
     content_id: String,
     viewport_id: String,
+    empty_id: String,
 }
 
 impl ComboboxRelationships {
@@ -20,6 +21,7 @@ impl ComboboxRelationships {
             trigger_id: scope.qualify("trigger"),
             content_id: scope.qualify("content"),
             viewport_id: scope.qualify("viewport"),
+            empty_id: scope.qualify("empty"),
             scope,
         }
     }
@@ -41,6 +43,11 @@ impl ComboboxRelationships {
 
     pub fn with_viewport_id(mut self, viewport_id: impl Into<String>) -> Self {
         self.viewport_id = viewport_id.into();
+        self
+    }
+
+    pub fn with_empty_id(mut self, empty_id: impl Into<String>) -> Self {
+        self.empty_id = empty_id.into();
         self
     }
 
@@ -66,6 +73,10 @@ impl ComboboxRelationships {
 
     pub fn viewport_id(&self) -> &str {
         &self.viewport_id
+    }
+
+    pub fn empty_id(&self) -> &str {
+        &self.empty_id
     }
 
     pub fn group_id(&self, group_key: &str) -> String {

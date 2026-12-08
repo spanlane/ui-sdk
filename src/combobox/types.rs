@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::foundation::overlay::{DismissBehavior, PlacementAlign, PlacementSide, PortalHost};
 use crate::kernel::SelectionMode;
 
-pub const COMBOBOX_PARTS: [ComboboxPart; 14] = [
+pub const COMBOBOX_PARTS: [ComboboxPart; 15] = [
     ComboboxPart::Root,
     ComboboxPart::Input,
     ComboboxPart::Trigger,
@@ -14,6 +14,7 @@ pub const COMBOBOX_PARTS: [ComboboxPart; 14] = [
     ComboboxPart::ContentStatic,
     ComboboxPart::Viewport,
     ComboboxPart::Item,
+    ComboboxPart::Empty,
     ComboboxPart::Group,
     ComboboxPart::GroupHeading,
     ComboboxPart::ScrollUpButton,
@@ -33,6 +34,7 @@ pub enum ComboboxPart {
     ContentStatic,
     Viewport,
     Item,
+    Empty,
     Group,
     GroupHeading,
     ScrollUpButton,
@@ -53,6 +55,7 @@ impl ComboboxPart {
             Self::ContentStatic => "content-static",
             Self::Viewport => "viewport",
             Self::Item => "item",
+            Self::Empty => "empty",
             Self::Group => "group",
             Self::GroupHeading => "group-heading",
             Self::ScrollUpButton => "scroll-up-button",
@@ -117,6 +120,7 @@ pub enum ComboboxFilterMode {
     Contains,
     StartsWith,
     EndsWith,
+    None,
 }
 
 impl ComboboxFilterMode {
@@ -125,12 +129,20 @@ impl ComboboxFilterMode {
             Self::Contains => "contains",
             Self::StartsWith => "starts-with",
             Self::EndsWith => "ends-with",
+            Self::None => "none",
         }
     }
 
+    pub const fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
     /// Case-insensitively matches `candidate` against trimmed `query`.
-    /// An empty or whitespace-only query matches every candidate.
+    /// An empty/whitespace-only query or `ComboboxFilterMode::None` matches every candidate.
     pub fn matches_query(&self, candidate: &str, query: &str) -> bool {
+        if matches!(self, Self::None) {
+            return true;
+        }
         let needle = query.trim().to_lowercase();
         if needle.is_empty() {
             return true;
@@ -140,6 +152,7 @@ impl ComboboxFilterMode {
             Self::Contains => haystack.contains(&needle),
             Self::StartsWith => haystack.starts_with(&needle),
             Self::EndsWith => haystack.ends_with(&needle),
+            Self::None => true,
         }
     }
 }
@@ -147,6 +160,24 @@ impl ComboboxFilterMode {
 /// Case-insensitively matches `candidate` against trimmed `query` using `mode`.
 pub fn matches_query(candidate: &str, query: &str, mode: ComboboxFilterMode) -> bool {
     mode.matches_query(candidate, query)
+}
+
+/// Evaluates whether an option with `(value, label)` matches `query` under `should_filter` and `mode`.
+pub fn matches_item_query(
+    value: &str,
+    label: &str,
+    query: &str,
+    should_filter: bool,
+    mode: ComboboxFilterMode,
+) -> bool {
+    if !should_filter || mode.is_none() {
+        return true;
+    }
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    mode.matches_query(label, trimmed) || mode.matches_query(value, trimmed)
 }
 
 /// Policy controlling automatic highlighting of the first matching enabled option.
@@ -260,6 +291,7 @@ pub struct ComboboxRegisteredItem {
     pub dom_id: String,
     pub disabled: bool,
     pub order: usize,
+    pub group_id: Option<String>,
 }
 
 impl ComboboxRegisteredItem {
@@ -276,7 +308,13 @@ impl ComboboxRegisteredItem {
             dom_id: dom_id.into(),
             disabled,
             order,
+            group_id: None,
         }
+    }
+
+    pub fn with_group_id(mut self, group_id: Option<String>) -> Self {
+        self.group_id = group_id;
+        self
     }
 }
 

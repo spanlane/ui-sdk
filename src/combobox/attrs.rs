@@ -249,6 +249,7 @@ pub struct ComboboxContentAttrs {
     pub data_state: DataState,
     pub data_side: PlacementSide,
     pub data_align: PlacementAlign,
+    pub data_empty: bool,
 }
 
 impl ComboboxContentAttrs {
@@ -275,7 +276,13 @@ impl ComboboxContentAttrs {
             },
             data_side: side,
             data_align: align,
+            data_empty: false,
         }
+    }
+
+    pub const fn with_empty(mut self, empty: bool) -> Self {
+        self.data_empty = empty;
+        self
     }
 
     pub fn id(&self) -> &str {
@@ -317,12 +324,21 @@ impl ComboboxContentAttrs {
             PlacementAlign::End => "end",
         }
     }
+
+    pub const fn is_empty(&self) -> bool {
+        self.data_empty
+    }
+
+    pub const fn data_empty(&self) -> Option<&'static str> {
+        bool_to_empty_attr(self.data_empty)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComboboxViewportAttrs {
     pub id: String,
     pub role: &'static str,
+    pub data_empty: bool,
 }
 
 impl ComboboxViewportAttrs {
@@ -330,7 +346,13 @@ impl ComboboxViewportAttrs {
         Self {
             id: id.into(),
             role: "presentation",
+            data_empty: false,
         }
+    }
+
+    pub const fn with_empty(mut self, empty: bool) -> Self {
+        self.data_empty = empty;
+        self
     }
 
     pub fn id(&self) -> &str {
@@ -339,6 +361,52 @@ impl ComboboxViewportAttrs {
 
     pub const fn role(&self) -> &'static str {
         self.role
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.data_empty
+    }
+
+    pub const fn data_empty(&self) -> Option<&'static str> {
+        bool_to_empty_attr(self.data_empty)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComboboxEmptyAttrs {
+    pub id: String,
+    pub role: &'static str,
+    pub data_empty: bool,
+}
+
+impl ComboboxEmptyAttrs {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            role: "presentation",
+            data_empty: true,
+        }
+    }
+
+    pub const fn with_empty(mut self, empty: bool) -> Self {
+        self.data_empty = empty;
+        self
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub const fn role(&self) -> &'static str {
+        self.role
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.data_empty
+    }
+
+    pub const fn data_empty(&self) -> Option<&'static str> {
+        bool_to_empty_attr(self.data_empty)
     }
 }
 
@@ -432,6 +500,7 @@ pub struct ComboboxGroupAttrs {
     pub id: String,
     pub role: &'static str,
     pub aria_labelledby: Option<String>,
+    pub data_empty: bool,
 }
 
 impl ComboboxGroupAttrs {
@@ -440,7 +509,13 @@ impl ComboboxGroupAttrs {
             id: id.into(),
             role: "group",
             aria_labelledby: heading_id,
+            data_empty: false,
         }
+    }
+
+    pub const fn with_empty(mut self, empty: bool) -> Self {
+        self.data_empty = empty;
+        self
     }
 
     pub fn id(&self) -> &str {
@@ -453,6 +528,14 @@ impl ComboboxGroupAttrs {
 
     pub fn aria_labelledby(&self) -> Option<&str> {
         self.aria_labelledby.as_deref()
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.data_empty
+    }
+
+    pub const fn data_empty(&self) -> Option<&'static str> {
+        bool_to_empty_attr(self.data_empty)
     }
 }
 

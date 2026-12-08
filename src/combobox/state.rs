@@ -30,6 +30,7 @@ pub struct ComboboxState {
     allow_deselect: bool,
     clear_on_deselect: bool,
     auto_highlight: ComboboxAutoHighlight,
+    should_filter: bool,
     filter_mode: ComboboxFilterMode,
     highlight_item_on_hover: bool,
     dismiss_policy: ComboboxDismissPolicy,
@@ -56,6 +57,7 @@ impl ComboboxState {
             allow_deselect: true,
             clear_on_deselect: false,
             auto_highlight: ComboboxAutoHighlight::Off,
+            should_filter: true,
             filter_mode: ComboboxFilterMode::Contains,
             highlight_item_on_hover: true,
             dismiss_policy: ComboboxDismissPolicy::new(),
@@ -107,6 +109,11 @@ impl ComboboxState {
 
     pub fn with_auto_highlight(mut self, auto_highlight: ComboboxAutoHighlight) -> Self {
         self.auto_highlight = auto_highlight;
+        self
+    }
+
+    pub fn with_should_filter(mut self, should_filter: bool) -> Self {
+        self.should_filter = should_filter;
         self
     }
 
@@ -174,6 +181,10 @@ impl ComboboxState {
 
     pub const fn auto_highlight(&self) -> ComboboxAutoHighlight {
         self.auto_highlight
+    }
+
+    pub const fn should_filter(&self) -> bool {
+        self.should_filter
     }
 
     pub const fn filter_mode(&self) -> ComboboxFilterMode {
@@ -430,9 +441,105 @@ pub fn resolve_input_keydown(
     disabled: bool,
     input_non_empty: bool,
 ) -> ComboboxKeyOutcome {
+    let items: Vec<&ComboboxRegisteredItem> = registry.items().iter().collect();
+    resolve_input_keydown_in_items(
+        &items,
+        is_open,
+        highlighted,
+        selected_value,
+        key,
+        is_composing,
+        loop_focus,
+        disabled,
+        input_non_empty,
+    )
+}
+
+/// Resolves keyboard navigation strictly over `visible_items` so filtered-out hidden items
+/// can never be highlighted or selected via `ArrowDown`/`ArrowUp`/`PageDown`/`PageUp`/`Enter`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_input_keydown_in_items(
+    visible_items: &[&ComboboxRegisteredItem],
+    is_open: bool,
+    highlighted: Option<&str>,
+    selected_value: Option<&str>,
+    key: ComboboxNavKey,
+    is_composing: bool,
+    loop_focus: bool,
+    disabled: bool,
+    input_non_empty: bool,
+) -> ComboboxKeyOutcome {
     if disabled {
         return ComboboxKeyOutcome::default();
     }
+
+    let enabled: Vec<&ComboboxRegisteredItem> = visible_items
+        .iter()
+        .copied()
+        .filter(|item| !item.disabled)
+        .collect();
+    let contains_enabled = |val: &str| enabled.iter().any(|item| item.value == val);
+    let first_enabled = || enabled.first().copied();
+    let last_enabled = || enabled.last().copied();
+    let next_enabled = |current: Option<&str>| -> Option<&ComboboxRegisteredItem> {
+        if enabled.is_empty() {
+            return None;
+        }
+        let curr_idx = current.and_then(|val| enabled.iter().position(|item| item.value == val));
+        let next_idx = match curr_idx {
+            Some(idx) if idx + 1 < enabled.len() => idx + 1,
+            Some(_) if loop_focus => 0,
+            Some(idx) => idx,
+            None => 0,
+        };
+        enabled.get(next_idx).copied()
+    };
+    let prev_enabled = |current: Option<&str>| -> Option<&ComboboxRegisteredItem> {
+        if enabled.is_empty() {
+            return None;
+        }
+        let curr_idx = current.and_then(|val| enabled.iter().position(|item| item.value == val));
+        let prev_idx = match curr_idx {
+            Some(0) if loop_focus => enabled.len() - 1,
+            Some(0) => 0,
+            Some(idx) => idx - 1,
+            None => enabled.len() - 1,
+        };
+        enabled.get(prev_idx).copied()
+    };
+    let step_enabled = |current: Option<&str>, delta: isize| -> Option<&ComboboxRegisteredItem> {
+        if enabled.is_empty() {
+            return None;
+        }
+        let last_idx = enabled.len() - 1;
+        let curr_idx = current.and_then(|val| enabled.iter().position(|item| item.value == val));
+        let next_idx = match curr_idx {
+            Some(idx) => {
+                if loop_focus && delta > 0 && idx == last_idx {
+                    0
+                } else if loop_focus && delta < 0 && idx == 0 {
+                    last_idx
+                } else {
+                    let target = idx as isize + delta;
+                    if target <= 0 {
+                        0
+                    } else if target as usize >= last_idx {
+                        last_idx
+                    } else {
+                        target as usize
+                    }
+                }
+            }
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    last_idx
+                }
+            }
+        };
+        enabled.get(next_idx).copied()
+    };
 
     match key {
         // Home and End pass through to the native `<input>` caret.
@@ -441,9 +548,9 @@ pub fn resolve_input_keydown(
         ComboboxNavKey::ArrowDown => {
             if !is_open {
                 let candidate = selected_value
-                    .filter(|val| registry.contains_enabled(val))
+                    .filter(|val| contains_enabled(val))
                     .map(str::to_owned)
-                    .or_else(|| registry.first_enabled().map(|item| item.value.clone()));
+                    .or_else(|| first_enabled().map(|item| item.value.clone()));
                 ComboboxKeyOutcome {
                     prevent_default: true,
                     next_open: Some(true),
@@ -451,9 +558,7 @@ pub fn resolve_input_keydown(
                     trigger_select: false,
                 }
             } else {
-                let next = registry
-                    .next_enabled(highlighted, loop_focus)
-                    .map(|item| item.value.clone());
+                let next = next_enabled(highlighted).map(|item| item.value.clone());
                 ComboboxKeyOutcome {
                     prevent_default: true,
                     next_open: None,
@@ -466,9 +571,9 @@ pub fn resolve_input_keydown(
         ComboboxNavKey::ArrowUp => {
             if !is_open {
                 let candidate = selected_value
-                    .filter(|val| registry.contains_enabled(val))
+                    .filter(|val| contains_enabled(val))
                     .map(str::to_owned)
-                    .or_else(|| registry.last_enabled().map(|item| item.value.clone()));
+                    .or_else(|| last_enabled().map(|item| item.value.clone()));
                 ComboboxKeyOutcome {
                     prevent_default: true,
                     next_open: Some(true),
@@ -476,9 +581,7 @@ pub fn resolve_input_keydown(
                     trigger_select: false,
                 }
             } else {
-                let prev = registry
-                    .prev_enabled(highlighted, loop_focus)
-                    .map(|item| item.value.clone());
+                let prev = prev_enabled(highlighted).map(|item| item.value.clone());
                 ComboboxKeyOutcome {
                     prevent_default: true,
                     next_open: None,
@@ -492,9 +595,7 @@ pub fn resolve_input_keydown(
             if !is_open {
                 return ComboboxKeyOutcome::default();
             }
-            let next = registry
-                .step_enabled(highlighted, COMBOBOX_PAGE_STEP, loop_focus)
-                .map(|item| item.value.clone());
+            let next = step_enabled(highlighted, COMBOBOX_PAGE_STEP).map(|item| item.value.clone());
             ComboboxKeyOutcome {
                 prevent_default: true,
                 next_open: None,
@@ -507,9 +608,8 @@ pub fn resolve_input_keydown(
             if !is_open {
                 return ComboboxKeyOutcome::default();
             }
-            let prev = registry
-                .step_enabled(highlighted, -COMBOBOX_PAGE_STEP, loop_focus)
-                .map(|item| item.value.clone());
+            let prev =
+                step_enabled(highlighted, -COMBOBOX_PAGE_STEP).map(|item| item.value.clone());
             ComboboxKeyOutcome {
                 prevent_default: true,
                 next_open: None,
@@ -560,11 +660,12 @@ pub fn resolve_input_keydown(
             if is_composing || !is_open {
                 return ComboboxKeyOutcome::default();
             }
+            let can_select = highlighted.is_some_and(contains_enabled);
             ComboboxKeyOutcome {
                 prevent_default: true,
                 next_open: None,
                 next_highlighted: None,
-                trigger_select: highlighted.is_some(),
+                trigger_select: can_select,
             }
         }
 
@@ -590,7 +691,7 @@ pub fn resolve_input_keydown(
                     trigger_select: false,
                 }
             } else if highlighted.is_none() {
-                let first = registry.first_enabled().map(|item| item.value.clone());
+                let first = first_enabled().map(|item| item.value.clone());
                 ComboboxKeyOutcome {
                     prevent_default: false,
                     next_open: None,
