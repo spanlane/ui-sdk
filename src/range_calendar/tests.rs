@@ -272,3 +272,24 @@ fn range_calendar_day_attrs_are_brand_neutral_and_track_tabindex() {
     assert_eq!(disabled_day.data_disabled, Some(""));
     assert_eq!(disabled_day.data_range_calendar_day, "");
 }
+
+#[test]
+fn range_calendar_snapshot_exposes_resolved_locale() {
+    let snap = RangeCalendarSnapshot {
+        locale: CalendarLocale::KoKr,
+        value: DateRange::default(),
+        start_value: None,
+        end_value: None,
+        highlighted_range: None,
+        placeholder: d(2024, 5, 1),
+        months: alloc::vec::Vec::new(),
+        weekdays: alloc::vec::Vec::new(),
+        heading: String::from("2024년 5월"),
+        full_label: String::from("Event 2024년 5월"),
+        is_invalid: false,
+        is_prev_disabled: false,
+        is_next_disabled: false,
+        tabbable_date: d(2024, 5, 1),
+    };
+    assert_eq!(snap.locale, CalendarLocale::KoKr);
+}

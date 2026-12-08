@@ -119,11 +119,12 @@ impl PinInputInputAttributes {
         selection_start: Option<usize>,
         selection_end: Option<usize>,
     ) -> Self {
-        let cursor = if disabled { "default" } else { "text" };
         // `opacity: 0` suppresses native selection highlights and plaintext
-        // rendering while keeping hit-testing and focus intact.
+        // rendering while keeping hit-testing and focus intact. Avoid emitting
+        // an inline `cursor` declaration so consumer classes such as
+        // `disabled:cursor-not-allowed` take effect cleanly.
         let style = format!(
-            "position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; margin: 0; padding: 0; background: transparent; cursor: {cursor}; text-align: {text_align};"
+            "position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; margin: 0; padding: 0; background: transparent; text-align: {text_align};"
         );
         Self {
             id,

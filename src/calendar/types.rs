@@ -171,6 +171,7 @@ pub struct CalendarCellSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct CalendarSnapshot {
+    pub locale: CalendarLocale,
     pub placeholder: CalendarDate,
     pub months: Vec<CalendarMonth>,
     pub weekdays: Vec<String>,

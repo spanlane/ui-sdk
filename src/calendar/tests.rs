@@ -302,3 +302,20 @@ fn calendar_select_option_builders_and_resolution() {
         ko.year_label(2024, YearFormat::TwoDigit)
     );
 }
+
+#[test]
+fn calendar_snapshot_exposes_resolved_locale() {
+    let snap = CalendarSnapshot {
+        locale: CalendarLocale::KoKr,
+        placeholder: d(2024, 5, 1),
+        months: alloc::vec::Vec::new(),
+        weekdays: alloc::vec::Vec::new(),
+        heading: String::from("2024년 5월"),
+        full_label: String::from("Event 2024년 5월"),
+        is_invalid: false,
+        is_prev_disabled: false,
+        is_next_disabled: false,
+        tabbable_date: d(2024, 5, 1),
+    };
+    assert_eq!(snap.locale, CalendarLocale::KoKr);
+}

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::calendar::types::{
     CALENDAR_PARTS as RANGE_CALENDAR_PARTS, CalendarPart as RangeCalendarPart,
 };
-use crate::foundation::date_time::{CalendarDate, CalendarMonth, DateRange};
+use crate::foundation::date_time::{CalendarDate, CalendarLocale, CalendarMonth, DateRange};
 
 /// Per-cell reactive state snapshot exposed to custom `RangeCalendarDay` / `RangeCalendarCell` renderers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +34,7 @@ pub struct RangeCalendarCellSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct RangeCalendarSnapshot {
+    pub locale: CalendarLocale,
     pub value: DateRange,
     pub start_value: Option<CalendarDate>,
     pub end_value: Option<CalendarDate>,

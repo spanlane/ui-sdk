@@ -326,6 +326,7 @@ fn attributes_and_as_child_projection_follow_omission_contract() {
     assert_eq!(input.data_pin_input_input(), "");
     assert!(input.style().contains("opacity: 0;"));
     assert!(input.style().contains("text-align: center;"));
+    assert!(!input.style().contains("cursor:"));
 
     let active_cell = def.cell_attributes(2, None, true);
     assert_eq!(active_cell.data_active(), Some(""));
@@ -345,6 +346,15 @@ fn attributes_and_as_child_projection_follow_omission_contract() {
     assert_eq!(disabled_root.aria_disabled(), Some("true"));
     assert_eq!(disabled_root.data_disabled(), Some(""));
     assert_eq!(disabled_root.data_invalid(), None);
+
+    let disabled_input = disabled_def.input_attributes(
+        None,
+        "12",
+        PinInputSelection::collapsed(2),
+        disabled_def.builtin_pattern().html_pattern(),
+    );
+    assert!(disabled_input.disabled);
+    assert!(!disabled_input.style().contains("cursor:"));
 
     let disabled_cell = disabled_def.cell_attributes(0, None, true);
     assert_eq!(disabled_cell.data_active(), None);
