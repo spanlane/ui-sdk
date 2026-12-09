@@ -50,6 +50,31 @@ pub struct ElementSize {
     pub height: f64,
 }
 
+/// Published dimension value for disclosure content CSS variables (`auto` while idle-open,
+/// or a measured pixel [`ElementSize`] during open/close motion).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum DisclosureSizeValue {
+    #[default]
+    Auto,
+    Measured(ElementSize),
+}
+
+impl DisclosureSizeValue {
+    #[inline]
+    pub const fn is_auto(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    #[inline]
+    pub const fn measured(self) -> Option<ElementSize> {
+        match self {
+            Self::Auto => None,
+            Self::Measured(size) => Some(size),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct ElementScrollMetrics {

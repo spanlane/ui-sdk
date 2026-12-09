@@ -3,7 +3,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::foundation::{
-    shared::{ElementSize, data_disabled_attr},
+    shared::{DisclosureSizeValue, ElementSize, data_disabled_attr},
     state::DataState,
 };
 use crate::math::{fract_f64, round_f64};
@@ -187,6 +187,36 @@ pub fn format_collapsible_css_vars(size: ElementSize) -> String {
     format!("--ui-collapsible-content-height: {h}; --ui-collapsible-content-width: {w}")
 }
 
+/// Formats collapsible content dimension CSS custom properties (`auto` or `<N>px`) with a custom prefix.
+///
+/// Leading `--` and trailing `-` are normalized so `"acme"`, `"--acme"`, and `"--acme-"`
+/// all emit `--acme-collapsible-content-height: {h}; --acme-collapsible-content-width: {w};`.
+pub fn format_collapsible_css_vars_value_with_prefix(
+    size: DisclosureSizeValue,
+    prefix: &str,
+) -> String {
+    let (h, w) = match size {
+        DisclosureSizeValue::Auto => ("auto".to_string(), "auto".to_string()),
+        DisclosureSizeValue::Measured(measured) => (
+            format_collapsible_dimension(measured.height),
+            format_collapsible_dimension(measured.width),
+        ),
+    };
+    let normalized = prefix.trim().trim_start_matches('-').trim_end_matches('-');
+    if normalized.is_empty() {
+        format!("--collapsible-content-height: {h}; --collapsible-content-width: {w};")
+    } else {
+        format!(
+            "--{normalized}-collapsible-content-height: {h}; --{normalized}-collapsible-content-width: {w};"
+        )
+    }
+}
+
+/// Formats the neutral collapsible content dimension CSS custom properties (`auto` or `<N>px`).
+pub fn format_collapsible_css_vars_value(size: DisclosureSizeValue) -> String {
+    format_collapsible_css_vars_value_with_prefix(size, "ui")
+}
+
 /// Safely merges user style, mount animation guard style, and dimension CSS custom properties.
 pub fn merge_disclosure_styles(
     user_style: Option<&str>,
@@ -240,6 +270,21 @@ mod tests {
         assert_eq!(
             css,
             "--ui-collapsible-content-height: 145.5px; --ui-collapsible-content-width: 320px"
+        );
+
+        assert_eq!(
+            format_collapsible_css_vars_value(DisclosureSizeValue::Auto),
+            "--ui-collapsible-content-height: auto; --ui-collapsible-content-width: auto;"
+        );
+        assert_eq!(
+            format_collapsible_css_vars_value_with_prefix(
+                DisclosureSizeValue::Measured(ElementSize {
+                    width: 240.0,
+                    height: 96.5,
+                }),
+                "--acme-"
+            ),
+            "--acme-collapsible-content-height: 96.5px; --acme-collapsible-content-width: 240px;"
         );
     }
 

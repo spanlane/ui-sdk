@@ -4,7 +4,7 @@ use alloc::{format, string::String};
 use serde::Serialize;
 
 use crate::foundation::{
-    shared::{ElementSize, data_disabled_attr},
+    shared::{DisclosureSizeValue, ElementSize, data_disabled_attr},
     state::DataState,
 };
 
@@ -315,6 +315,33 @@ pub fn format_accordion_css_vars(size: ElementSize) -> String {
     format_accordion_css_vars_with_prefix(size, "ui")
 }
 
+/// Formats accordion content dimension CSS custom properties (`auto` or `<N>px`) with a custom prefix.
+pub fn format_accordion_css_vars_value_with_prefix(
+    size: DisclosureSizeValue,
+    prefix: &str,
+) -> String {
+    let (h, w) = match size {
+        DisclosureSizeValue::Auto => (String::from("auto"), String::from("auto")),
+        DisclosureSizeValue::Measured(measured) => (
+            format_accordion_dimension(measured.height),
+            format_accordion_dimension(measured.width),
+        ),
+    };
+    let normalized = prefix.trim().trim_start_matches('-').trim_end_matches('-');
+    if normalized.is_empty() {
+        format!("--accordion-content-height: {h}; --accordion-content-width: {w};")
+    } else {
+        format!(
+            "--{normalized}-accordion-content-height: {h}; --{normalized}-accordion-content-width: {w};"
+        )
+    }
+}
+
+/// Formats the neutral accordion content dimension CSS custom properties (`auto` or `<N>px`).
+pub fn format_accordion_css_vars_value(size: DisclosureSizeValue) -> String {
+    format_accordion_css_vars_value_with_prefix(size, "ui")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,6 +382,17 @@ mod tests {
         assert_eq!(
             format_accordion_css_vars_with_prefix(size, ""),
             "--accordion-content-height: 96.25px; --accordion-content-width: 240px;"
+        );
+        assert_eq!(
+            format_accordion_css_vars_value(DisclosureSizeValue::Auto),
+            "--ui-accordion-content-height: auto; --ui-accordion-content-width: auto;"
+        );
+        assert_eq!(
+            format_accordion_css_vars_value_with_prefix(
+                DisclosureSizeValue::Measured(size),
+                "acme"
+            ),
+            "--acme-accordion-content-height: 96.25px; --acme-accordion-content-width: 240px;"
         );
     }
 }

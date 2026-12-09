@@ -226,7 +226,16 @@ impl PresenceControllerUpdate {
     }
 
     pub const fn is_visible(&self) -> bool {
-        self.desired_present || matches!(self.transition_status, TransitionStatus::Ending)
+        self.desired_present
+            || matches!(self.state, PresenceState::Suspended)
+            || matches!(self.transition_status, TransitionStatus::Ending)
+    }
+
+    /// Returns `true` when closing is suspended on Frame 0 awaiting deferred transition to
+    /// [`TransitionStatus::Ending`].
+    pub const fn is_ending_deferred(&self) -> bool {
+        matches!(self.state, PresenceState::Suspended)
+            && !matches!(self.transition_status, TransitionStatus::Ending)
     }
 
     pub const fn is_inert(&self) -> bool {
@@ -367,7 +376,15 @@ impl PresenceController {
     /// (separated from `should_render` when `keep_mounted` is enabled).
     pub const fn is_visible(&self) -> bool {
         self.presence.desired_present()
+            || matches!(self.presence.state(), PresenceState::Suspended)
             || matches!(self.transition_status, TransitionStatus::Ending)
+    }
+
+    /// Returns `true` when closing is suspended on Frame 0 awaiting deferred transition to
+    /// [`TransitionStatus::Ending`] via [`Self::commit_ending_phase`].
+    pub const fn is_ending_deferred(&self) -> bool {
+        matches!(self.presence.state(), PresenceState::Suspended)
+            && !matches!(self.transition_status, TransitionStatus::Ending)
     }
 
     /// Returns `true` when the overlay is closed and should be non-interactive / inert
@@ -449,6 +466,12 @@ impl PresenceController {
                 if self.instant_transition.is_instant() {
                     self.transition_status = TransitionStatus::Idle;
                     self.pending_attach = PendingAttach::Idle;
+                } else if self.defer_ending && previous_state == PresenceState::Suspended {
+                    // Reopening an already-mounted closing surface cancels the close cycle and
+                    // resumes directly in `Idle` so it reverses smoothly without re-applying
+                    // `Starting` styles.
+                    self.transition_status = TransitionStatus::Idle;
+                    self.pending_attach = PendingAttach::Idle;
                 } else {
                     self.transition_status = TransitionStatus::Starting;
                     self.pending_attach = PendingAttach::AwaitingAttach;
@@ -505,13 +528,17 @@ impl PresenceController {
                 self.transition_status = TransitionStatus::None;
             }
             PresenceState::Suspended => {
-                self.transition_status = TransitionStatus::Ending;
                 if previous_state == PresenceState::Suspended && previous_cycle.is_some() {
                     self.active_close_cycle = previous_cycle;
                 } else {
                     let cycle_id = self.next_close_cycle_id();
                     self.active_close_cycle = Some(cycle_id);
                     started_close_cycle = Some(cycle_id);
+                    self.transition_status = if self.defer_ending {
+                        TransitionStatus::Idle
+                    } else {
+                        TransitionStatus::Ending
+                    };
                 }
             }
         }
@@ -527,6 +554,20 @@ impl PresenceController {
             keep_mounted: self.keep_mounted,
             prevent_unmount_active: prevent_unmount,
         }
+    }
+
+    /// Commits a deferred close cycle from Frame 0 (`Idle` + `Suspended`) into
+    /// [`TransitionStatus::Ending`]. Returns `false` if `cycle_id` is stale, no longer
+    /// `Suspended`, or already in [`TransitionStatus::Ending`].
+    pub fn commit_ending_phase(&mut self, cycle_id: PresenceCloseCycleId) -> bool {
+        if self.active_close_cycle != Some(cycle_id)
+            || self.presence.state() != PresenceState::Suspended
+            || self.transition_status == TransitionStatus::Ending
+        {
+            return false;
+        }
+        self.transition_status = TransitionStatus::Ending;
+        true
     }
 
     pub fn complete_close_cycle(&mut self, cycle_id: PresenceCloseCycleId) -> bool {
@@ -703,5 +744,72 @@ mod tests {
         assert_eq!(forced.transition_status(), TransitionStatus::None);
         assert!(!forced.should_render());
         assert!(!forced.force_unmount());
+    }
+
+    #[test]
+    fn defer_ending_holds_frame_zero_commits_ending_and_guards_reopen_races() {
+        // 1. Initial open with defer_ending mounts in Idle (never Starting).
+        let mut controller = PresenceController::new(true).with_defer_ending(true);
+        assert!(controller.defer_ending());
+        assert!(controller.retain_mount());
+        assert_eq!(controller.transition_status(), TransitionStatus::Idle);
+        assert!(!controller.is_ending_deferred());
+
+        // 2. Close enters Suspended without Ending yet (Frame 0 snapshot window).
+        let close1 = controller.sync(false);
+        let cycle1 = close1.started_close_cycle().unwrap();
+        assert_eq!(close1.state(), PresenceState::Suspended);
+        assert_eq!(close1.transition_status(), TransitionStatus::Idle);
+        assert!(close1.is_ending_deferred());
+        assert!(controller.is_ending_deferred());
+        assert!(close1.should_render());
+        assert!(close1.is_visible());
+
+        // Redundant sync(false) during Frame 0 preserves deferred status and cycle1.
+        let close1_repeat = controller.sync(false);
+        assert_eq!(close1_repeat.started_close_cycle(), None);
+        assert_eq!(close1_repeat.active_close_cycle(), Some(cycle1));
+        assert!(close1_repeat.is_ending_deferred());
+        assert_eq!(close1_repeat.transition_status(), TransitionStatus::Idle);
+
+        // 3. Reopen during Frame 0 cancels cycle1 cleanly and stays Idle (no Starting flash).
+        let reopen_f0 = controller.sync(true);
+        assert_eq!(reopen_f0.invalidated_close_cycle(), Some(cycle1));
+        assert_eq!(reopen_f0.state(), PresenceState::Mounted);
+        assert_eq!(reopen_f0.transition_status(), TransitionStatus::Idle);
+        assert!(!reopen_f0.is_ending_deferred());
+        assert!(!controller.commit_ending_phase(cycle1));
+        assert!(!controller.complete_close_cycle(cycle1));
+        assert_eq!(controller.state(), PresenceState::Mounted);
+
+        // 4. Close again, commit Frame 1 -> Ending, verify idempotency and stale-cycle guard.
+        let close2 = controller.sync(false);
+        let cycle2 = close2.started_close_cycle().unwrap();
+        assert_ne!(cycle1, cycle2);
+        assert!(close2.is_ending_deferred());
+        assert!(!controller.commit_ending_phase(cycle1));
+        assert!(controller.commit_ending_phase(cycle2));
+        assert_eq!(controller.transition_status(), TransitionStatus::Ending);
+        assert!(!controller.is_ending_deferred());
+        assert!(!controller.commit_ending_phase(cycle2));
+
+        // 5. Reopen mid-exit clears Ending directly to Idle and invalidates cycle2.
+        let reopen_mid = controller.sync(true);
+        assert_eq!(reopen_mid.invalidated_close_cycle(), Some(cycle2));
+        assert_eq!(reopen_mid.transition_status(), TransitionStatus::Idle);
+        assert!(!controller.complete_close_cycle(cycle2));
+        assert_eq!(controller.state(), PresenceState::Mounted);
+
+        // 6. Close -> commit Ending -> complete -> Unmounted, then fresh open enters Starting.
+        let close3 = controller.sync(false);
+        let cycle3 = close3.started_close_cycle().unwrap();
+        assert!(controller.commit_ending_phase(cycle3));
+        assert!(controller.complete_close_cycle(cycle3));
+        assert_eq!(controller.state(), PresenceState::Unmounted);
+        assert_eq!(controller.transition_status(), TransitionStatus::None);
+
+        let fresh_open = controller.sync(true);
+        assert_eq!(fresh_open.state(), PresenceState::Mounted);
+        assert_eq!(fresh_open.transition_status(), TransitionStatus::Starting);
     }
 }
