@@ -1171,11 +1171,54 @@ where
     style
 }
 
-/// Computes canonical inline CSS positioning and rotation styles for floating overlay arrows.
+/// Computes outer `<span>` edge-anchor positioning and rotation styles for floating
+/// overlay arrows across all four placement sides.
 ///
-/// - Rotates the default upward-pointing SVG triangle to face the anchor based on `side`.
-/// - When `edge_offset` is `true` (e.g. `HoverCardArrow`), offsets single-axis arrows outward by `-height`.
-/// - When neither `x` nor `y` is resolved, applies horizontal `margin` if `arrow_padding > 0.0`.
+/// The inner `<svg>` uses a downward-pointing `<polygon points="0,0 30,0 15,10" />` whose
+/// local `+Y` points away from the content box toward the anchor on every side after the
+/// outer wrapper transform is applied.
+pub fn compute_arrow_wrapper_style(
+    side: PlacementSide,
+    arrow_pos: Option<(Option<f32>, Option<f32>)>,
+    hidden: bool,
+) -> String {
+    let base_side = side.opposite().as_str();
+    let (arrow_x, arrow_y) = arrow_pos.unwrap_or((None, None));
+    let mut style = String::from("position: absolute;");
+    if let Some(x) = arrow_x {
+        style.push_str(&format!(" left: {x}px;"));
+    }
+    if let Some(y) = arrow_y {
+        style.push_str(&format!(" top: {y}px;"));
+    }
+    style.push_str(&format!(" {base_side}: 0;"));
+    match side {
+        PlacementSide::Top => {
+            style.push_str(" transform: translateY(100%);");
+        }
+        PlacementSide::Right => {
+            style.push_str(
+                " transform-origin: 0 0; transform: translateY(50%) rotate(90deg) translateX(-50%);",
+            );
+        }
+        PlacementSide::Bottom => {
+            style.push_str(" transform-origin: center 0; transform: rotate(180deg);");
+        }
+        PlacementSide::Left => {
+            style.push_str(
+                " transform-origin: 100% 0; transform: translateY(50%) rotate(-90deg) translateX(50%);",
+            );
+        }
+    }
+    if hidden {
+        style.push_str(" visibility: hidden;");
+    }
+    style
+}
+
+/// Computes canonical inline CSS edge-anchor positioning and rotation styles for floating
+/// overlay arrows, delegating to [`compute_arrow_wrapper_style`] so all arrows anchor
+/// consistently to the outer content edge across all four sides.
 pub fn compute_arrow_inline_style(
     side: PlacementSide,
     arrow_pos: Option<(Option<f32>, Option<f32>)>,
@@ -1184,44 +1227,8 @@ pub fn compute_arrow_inline_style(
     arrow_padding: f32,
     edge_offset: bool,
 ) -> String {
-    let _ = width;
-    let rotate_deg = match side {
-        PlacementSide::Bottom => 0,
-        PlacementSide::Top => 180,
-        PlacementSide::Left => 90,
-        PlacementSide::Right => -90,
-    };
-
-    let edge_offset_css = if edge_offset {
-        match side {
-            PlacementSide::Bottom => format!("top: -{height}px; "),
-            PlacementSide::Top => format!("bottom: -{height}px; "),
-            PlacementSide::Left => format!("right: -{height}px; "),
-            PlacementSide::Right => format!("left: -{height}px; "),
-        }
-    } else {
-        String::new()
-    };
-
-    let (arrow_x, arrow_y) = arrow_pos.unwrap_or((None, None));
-    match (arrow_x, arrow_y) {
-        (Some(x), Some(y)) => format!(
-            "position: absolute; left: {x}px; top: {y}px; transform: rotate({rotate_deg}deg);"
-        ),
-        (Some(x), None) => format!(
-            "position: absolute; left: {x}px; {edge_offset_css}transform: rotate({rotate_deg}deg);"
-        ),
-        (None, Some(y)) => format!(
-            "position: absolute; top: {y}px; {edge_offset_css}transform: rotate({rotate_deg}deg);"
-        ),
-        (None, None) => {
-            if arrow_padding > 0.0 {
-                format!("margin: 0 {arrow_padding}px; transform: rotate({rotate_deg}deg);")
-            } else {
-                format!("transform: rotate({rotate_deg}deg);")
-            }
-        }
-    }
+    let _ = (width, height, arrow_padding, edge_offset);
+    compute_arrow_wrapper_style(side, arrow_pos, false)
 }
 
 #[cfg(test)]
@@ -1286,47 +1293,51 @@ mod tests {
     }
 
     #[test]
-    fn compute_arrow_inline_style_covers_sides_edge_offset_and_padding() {
+    fn compute_arrow_wrapper_style_covers_all_four_sides_and_hidden() {
         assert_eq!(
-            compute_arrow_inline_style(
-                PlacementSide::Bottom,
-                Some((Some(12.0), None)),
-                10.0,
-                5.0,
-                0.0,
-                false,
-            ),
-            "position: absolute; left: 12px; transform: rotate(0deg);"
+            compute_arrow_wrapper_style(PlacementSide::Top, Some((Some(12.0), None)), false),
+            "position: absolute; left: 12px; bottom: 0; transform: translateY(100%);"
         );
         assert_eq!(
-            compute_arrow_inline_style(
-                PlacementSide::Top,
-                Some((Some(12.0), None)),
-                10.0,
-                5.0,
-                0.0,
-                true,
-            ),
-            "position: absolute; left: 12px; bottom: -5px; transform: rotate(180deg);"
+            compute_arrow_wrapper_style(PlacementSide::Bottom, Some((Some(12.0), None)), false),
+            "position: absolute; left: 12px; top: 0; transform-origin: center 0; transform: rotate(180deg);"
         );
         assert_eq!(
-            compute_arrow_inline_style(
-                PlacementSide::Left,
-                Some((None, Some(8.0))),
-                10.0,
-                6.0,
-                0.0,
-                true,
-            ),
-            "position: absolute; top: 8px; right: -6px; transform: rotate(90deg);"
+            compute_arrow_wrapper_style(PlacementSide::Right, Some((None, Some(8.0))), false),
+            "position: absolute; top: 8px; left: 0; transform-origin: 0 0; transform: translateY(50%) rotate(90deg) translateX(-50%);"
         );
         assert_eq!(
-            compute_arrow_inline_style(PlacementSide::Right, None, 10.0, 5.0, 4.0, false),
-            "margin: 0 4px; transform: rotate(-90deg);"
+            compute_arrow_wrapper_style(PlacementSide::Left, Some((None, Some(8.0))), false),
+            "position: absolute; top: 8px; right: 0; transform-origin: 100% 0; transform: translateY(50%) rotate(-90deg) translateX(50%);"
         );
         assert_eq!(
-            compute_arrow_inline_style(PlacementSide::Right, None, 10.0, 5.0, 0.0, false),
-            "transform: rotate(-90deg);"
+            compute_arrow_wrapper_style(PlacementSide::Top, None, true),
+            "position: absolute; bottom: 0; transform: translateY(100%); visibility: hidden;"
+        );
+    }
+
+    #[test]
+    fn compute_arrow_inline_style_unifies_edge_offset_to_outer_edge() {
+        let with_false = compute_arrow_inline_style(
+            PlacementSide::Top,
+            Some((Some(12.0), None)),
+            10.0,
+            5.0,
+            0.0,
+            false,
+        );
+        let with_true = compute_arrow_inline_style(
+            PlacementSide::Top,
+            Some((Some(12.0), None)),
+            10.0,
+            5.0,
+            4.0,
+            true,
+        );
+        assert_eq!(with_false, with_true);
+        assert_eq!(
+            with_false,
+            "position: absolute; left: 12px; bottom: 0; transform: translateY(100%);"
         );
     }
 }

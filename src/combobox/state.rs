@@ -33,6 +33,7 @@ pub struct ComboboxState {
     should_filter: bool,
     filter_mode: ComboboxFilterMode,
     highlight_item_on_hover: bool,
+    open_on_input_click: bool,
     dismiss_policy: ComboboxDismissPolicy,
     name: Option<String>,
     form: Option<String>,
@@ -60,6 +61,7 @@ impl ComboboxState {
             should_filter: true,
             filter_mode: ComboboxFilterMode::Contains,
             highlight_item_on_hover: true,
+            open_on_input_click: true,
             dismiss_policy: ComboboxDismissPolicy::new(),
             name: None,
             form: None,
@@ -124,6 +126,11 @@ impl ComboboxState {
 
     pub fn with_highlight_item_on_hover(mut self, highlight: bool) -> Self {
         self.highlight_item_on_hover = highlight;
+        self
+    }
+
+    pub fn with_open_on_input_click(mut self, open_on_input_click: bool) -> Self {
+        self.open_on_input_click = open_on_input_click;
         self
     }
 
@@ -193,6 +200,10 @@ impl ComboboxState {
 
     pub const fn highlight_item_on_hover(&self) -> bool {
         self.highlight_item_on_hover
+    }
+
+    pub const fn open_on_input_click(&self) -> bool {
+        self.open_on_input_click
     }
 
     pub const fn dismiss_policy(&self) -> ComboboxDismissPolicy {

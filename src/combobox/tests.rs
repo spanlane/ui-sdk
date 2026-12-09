@@ -952,3 +952,19 @@ fn empty_attrs_filter_mode_none_group_ids_and_filtered_keydown_contracts() {
     );
     assert!(enter_visible.trigger_select);
 }
+
+#[test]
+fn combobox_state_open_on_input_click_default_and_builder() {
+    let default_state = ComboboxState::new();
+    assert!(default_state.open_on_input_click());
+    assert!(ComboboxState::default().open_on_input_click());
+    assert!(default_state.should_filter());
+    assert!(default_state.allow_deselect());
+    assert!(default_state.highlight_item_on_hover());
+
+    let disabled_click_open = default_state.with_open_on_input_click(false);
+    assert!(!disabled_click_open.open_on_input_click());
+    assert!(disabled_click_open.should_filter());
+    assert!(disabled_click_open.allow_deselect());
+    assert!(disabled_click_open.highlight_item_on_hover());
+}
