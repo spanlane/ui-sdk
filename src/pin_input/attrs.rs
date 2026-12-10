@@ -120,11 +120,13 @@ impl PinInputInputAttributes {
         selection_end: Option<usize>,
     ) -> Self {
         // `opacity: 0` suppresses native selection highlights and plaintext
-        // rendering while keeping hit-testing and focus intact. Avoid emitting
-        // an inline `cursor` declaration so consumer classes such as
-        // `disabled:cursor-not-allowed` take effect cleanly.
+        // rendering while keeping hit-testing and focus intact. `z-index: 20`
+        // keeps the overlaid `<input>` above active cell slots (which commonly
+        // elevate to `z-10`) so clicking an active cell retains input focus.
+        // Avoid emitting an inline `cursor` declaration so consumer classes
+        // such as `disabled:cursor-not-allowed` take effect cleanly.
         let style = format!(
-            "position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; margin: 0; padding: 0; background: transparent; text-align: {text_align};"
+            "position: absolute; inset: 0; z-index: 20; width: 100%; height: 100%; opacity: 0; border: 0; margin: 0; padding: 0; background: transparent; text-align: {text_align};"
         );
         Self {
             id,

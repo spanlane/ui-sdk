@@ -7,9 +7,11 @@ use super::{
     },
     relationships::ScrollAreaRelationships,
     state::{
-        ScrollArea, clamp, get_scroll_position_from_pointer, get_thumb_offset_from_scroll,
-        get_thumb_size, has_corner, has_thumb, is_overflowing, is_scrollbar_visible,
-        is_scrolling_within_scrollbar_bounds, linear_scale, thumb_ratio, transition_scroll_state,
+        ScrollArea, clamp, effective_scroll_direction, get_scroll_position_from_pointer,
+        get_scroll_position_from_pointer_for_orientation, get_thumb_offset_from_scroll,
+        get_thumb_offset_from_scroll_for_orientation, get_thumb_size, has_corner, has_thumb,
+        is_overflowing, is_scrollbar_visible, is_scrolling_within_scrollbar_bounds, linear_scale,
+        thumb_ratio, transition_scroll_state,
     },
     types::{
         DEFAULT_SCROLL_HIDE_DELAY_MS, SCROLL_AREA_MIN_THUMB_SIZE, SCROLL_AREA_PARTS,
@@ -184,6 +186,286 @@ fn test_scroll_position_from_pointer_ltr_and_rtl() {
         get_scroll_position_from_pointer(180.0, 0.0, sizes, Direction::Rtl),
         0.0
     );
+}
+
+#[test]
+fn test_effective_scroll_direction() {
+    assert_eq!(
+        effective_scroll_direction(Orientation::Horizontal, Direction::Ltr),
+        Direction::Ltr
+    );
+    assert_eq!(
+        effective_scroll_direction(Orientation::Horizontal, Direction::Rtl),
+        Direction::Rtl
+    );
+    assert_eq!(
+        effective_scroll_direction(Orientation::Vertical, Direction::Ltr),
+        Direction::Ltr
+    );
+    assert_eq!(
+        effective_scroll_direction(Orientation::Vertical, Direction::Rtl),
+        Direction::Ltr
+    );
+    assert_eq!(
+        effective_scroll_direction(Orientation::Both, Direction::Ltr),
+        Direction::Ltr
+    );
+    assert_eq!(
+        effective_scroll_direction(Orientation::Both, Direction::Rtl),
+        Direction::Ltr
+    );
+}
+
+#[test]
+fn test_orientation_aware_thumb_offset_and_pointer_scroll_ltr_and_rtl() {
+    let sizes = ScrollAreaSizes::new(1000.0, 200.0, 200.0, ScrollbarPadding::default());
+
+    // Vertical LTR and Vertical RTL both map [0, max_scroll] <-> [0, max_thumb].
+    for dir in [Direction::Ltr, Direction::Rtl] {
+        assert_eq!(
+            get_thumb_offset_from_scroll_for_orientation(0.0, sizes, Orientation::Vertical, dir),
+            0.0
+        );
+        assert_eq!(
+            get_thumb_offset_from_scroll_for_orientation(400.0, sizes, Orientation::Vertical, dir),
+            80.0
+        );
+        assert_eq!(
+            get_thumb_offset_from_scroll_for_orientation(800.0, sizes, Orientation::Vertical, dir),
+            160.0
+        );
+        assert_eq!(
+            get_thumb_offset_from_scroll_for_orientation(1000.0, sizes, Orientation::Vertical, dir),
+            160.0
+        );
+        assert_eq!(
+            get_thumb_offset_from_scroll_for_orientation(-50.0, sizes, Orientation::Vertical, dir),
+            0.0
+        );
+
+        assert_eq!(
+            get_scroll_position_from_pointer_for_orientation(
+                20.0,
+                0.0,
+                sizes,
+                Orientation::Vertical,
+                dir
+            ),
+            0.0
+        );
+        assert_eq!(
+            get_scroll_position_from_pointer_for_orientation(
+                100.0,
+                0.0,
+                sizes,
+                Orientation::Vertical,
+                dir
+            ),
+            400.0
+        );
+        assert_eq!(
+            get_scroll_position_from_pointer_for_orientation(
+                180.0,
+                0.0,
+                sizes,
+                Orientation::Vertical,
+                dir
+            ),
+            800.0
+        );
+    }
+
+    // Horizontal LTR maps [0, max_scroll] <-> [0, max_thumb].
+    assert_eq!(
+        get_thumb_offset_from_scroll_for_orientation(
+            0.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Ltr
+        ),
+        0.0
+    );
+    assert_eq!(
+        get_thumb_offset_from_scroll_for_orientation(
+            400.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Ltr
+        ),
+        80.0
+    );
+    assert_eq!(
+        get_thumb_offset_from_scroll_for_orientation(
+            800.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Ltr
+        ),
+        160.0
+    );
+    assert_eq!(
+        get_scroll_position_from_pointer_for_orientation(
+            20.0,
+            0.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Ltr
+        ),
+        0.0
+    );
+    assert_eq!(
+        get_scroll_position_from_pointer_for_orientation(
+            100.0,
+            0.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Ltr
+        ),
+        400.0
+    );
+    assert_eq!(
+        get_scroll_position_from_pointer_for_orientation(
+            180.0,
+            0.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Ltr
+        ),
+        800.0
+    );
+
+    // Horizontal RTL maps [-max_scroll, 0] <-> [-max_thumb, 0] (right-edge origin).
+    assert_eq!(
+        get_thumb_offset_from_scroll_for_orientation(
+            0.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Rtl
+        ),
+        0.0
+    );
+    assert_eq!(
+        get_thumb_offset_from_scroll_for_orientation(
+            -400.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Rtl
+        ),
+        -80.0
+    );
+    assert_eq!(
+        get_thumb_offset_from_scroll_for_orientation(
+            -800.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Rtl
+        ),
+        -160.0
+    );
+    assert_eq!(
+        get_thumb_offset_from_scroll_for_orientation(
+            -1000.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Rtl
+        ),
+        -160.0
+    );
+    assert_eq!(
+        get_thumb_offset_from_scroll_for_orientation(
+            50.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Rtl
+        ),
+        0.0
+    );
+    assert_eq!(
+        get_scroll_position_from_pointer_for_orientation(
+            20.0,
+            0.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Rtl
+        ),
+        -800.0
+    );
+    assert_eq!(
+        get_scroll_position_from_pointer_for_orientation(
+            100.0,
+            0.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Rtl
+        ),
+        -400.0
+    );
+    assert_eq!(
+        get_scroll_position_from_pointer_for_orientation(
+            180.0,
+            0.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Rtl
+        ),
+        0.0
+    );
+}
+
+#[test]
+fn test_orientation_aware_drag_round_trip_ltr_and_rtl() {
+    let sizes = ScrollAreaSizes::new(1000.0, 200.0, 200.0, ScrollbarPadding::new(10.0, 10.0));
+    let thumb_size = get_thumb_size(sizes);
+    let max_thumb = (sizes.scrollbar_size - sizes.padding.total()) - thumb_size;
+    let min_pointer = sizes.padding.start + thumb_size / 2.0;
+
+    for frac in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let pointer_pos = min_pointer + frac * max_thumb;
+
+        // Vertical LTR, Vertical RTL, Horizontal LTR round-trip directly to [0, max_thumb].
+        for (orientation, dir) in [
+            (Orientation::Vertical, Direction::Ltr),
+            (Orientation::Vertical, Direction::Rtl),
+            (Orientation::Horizontal, Direction::Ltr),
+        ] {
+            let scroll = get_scroll_position_from_pointer_for_orientation(
+                pointer_pos,
+                0.0,
+                sizes,
+                orientation,
+                dir,
+            );
+            let offset =
+                get_thumb_offset_from_scroll_for_orientation(scroll, sizes, orientation, dir);
+            assert!(
+                (offset - frac * max_thumb).abs() < 1e-9,
+                "expected offset {} for ({orientation:?}, {dir:?}, frac={frac}), got {offset}",
+                frac * max_thumb
+            );
+        }
+
+        // Horizontal RTL round-trips to [-max_thumb, 0] relative to right-edge origin:
+        // visual position from track start is `max_thumb + offset == frac * max_thumb`.
+        let rtl_scroll = get_scroll_position_from_pointer_for_orientation(
+            pointer_pos,
+            0.0,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Rtl,
+        );
+        let rtl_offset = get_thumb_offset_from_scroll_for_orientation(
+            rtl_scroll,
+            sizes,
+            Orientation::Horizontal,
+            Direction::Rtl,
+        );
+        let visual_from_left = max_thumb + rtl_offset;
+        assert!(
+            (visual_from_left - frac * max_thumb).abs() < 1e-9,
+            "expected RTL visual position {} for frac={frac}, got {visual_from_left} (offset={rtl_offset})",
+            frac * max_thumb
+        );
+    }
 }
 
 #[test]

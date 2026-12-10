@@ -324,6 +324,7 @@ fn attributes_and_as_child_projection_follow_omission_contract() {
     assert_eq!(input.aria_labelledby(), Some("otp-label"));
     assert_eq!(input.aria_label(), Some("Verification code"));
     assert_eq!(input.data_pin_input_input(), "");
+    assert!(input.style().contains("z-index: 20;"));
     assert!(input.style().contains("opacity: 0;"));
     assert!(input.style().contains("text-align: center;"));
     assert!(!input.style().contains("cursor:"));

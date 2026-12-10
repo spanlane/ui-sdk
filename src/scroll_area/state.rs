@@ -98,6 +98,46 @@ pub fn get_scroll_position_from_pointer(
     )
 }
 
+/// Resolves the effective scroll direction for an axis.
+///
+/// Only the horizontal axis mirrors in RTL (`scrollLeft` in `[-max_scroll, 0]`,
+/// thumb offset in `[-max_thumb, 0]` relative to the RTL right-edge origin).
+/// The vertical axis always scrolls top-to-bottom in `[0, max_scroll]`.
+pub const fn effective_scroll_direction(orientation: Orientation, dir: Direction) -> Direction {
+    match orientation {
+        Orientation::Horizontal => dir,
+        Orientation::Vertical | Orientation::Both => Direction::Ltr,
+    }
+}
+
+pub fn get_thumb_offset_from_scroll_for_orientation(
+    scroll_pos: f64,
+    sizes: ScrollAreaSizes,
+    orientation: Orientation,
+    dir: Direction,
+) -> f64 {
+    get_thumb_offset_from_scroll(
+        scroll_pos,
+        sizes,
+        effective_scroll_direction(orientation, dir),
+    )
+}
+
+pub fn get_scroll_position_from_pointer_for_orientation(
+    pointer_pos: f64,
+    pointer_offset: f64,
+    sizes: ScrollAreaSizes,
+    orientation: Orientation,
+    dir: Direction,
+) -> f64 {
+    get_scroll_position_from_pointer(
+        pointer_pos,
+        pointer_offset,
+        sizes,
+        effective_scroll_direction(orientation, dir),
+    )
+}
+
 pub fn is_scrolling_within_scrollbar_bounds(scroll_pos: f64, max_scroll_pos: f64) -> bool {
     scroll_pos > 0.0 && scroll_pos < max_scroll_pos
 }
