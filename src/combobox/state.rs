@@ -379,7 +379,7 @@ pub fn apply_single_toggle(
         } else {
             ComboboxSingleToggleOutcome {
                 next_value: Some(target_value.to_string()),
-                next_input_value: None,
+                next_input_value: Some(target_label.to_string()),
                 should_close: true,
                 changed: false,
             }

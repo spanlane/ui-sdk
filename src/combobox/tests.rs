@@ -104,11 +104,33 @@ fn single_toggle_respects_allow_deselect_and_clear_on_deselect() {
     assert!(deselect_empty.changed);
 
     // Toggle selected item with allow_deselect = false closes without deselecting
+    // and restores the full item label so partial queries do not linger.
     let locked = apply_single_toggle(Some("apple"), "apple", "Apple", false, true);
     assert_eq!(locked.next_value.as_deref(), Some("apple"));
-    assert_eq!(locked.next_input_value, None);
+    assert_eq!(locked.next_input_value.as_deref(), Some("Apple"));
     assert!(locked.should_close);
     assert!(!locked.changed);
+}
+
+#[test]
+fn reselecting_current_item_with_partial_query_restores_label_and_bypasses_filtering() {
+    // User already has "dioxus" ("Dioxus") selected, types partial query "Dio",
+    // then clicks the already-selected item with allow_deselect = false.
+    let outcome = apply_single_toggle(Some("dioxus"), "dioxus", "Dioxus", false, false);
+    assert_eq!(outcome.next_value.as_deref(), Some("dioxus"));
+    assert_eq!(outcome.next_input_value.as_deref(), Some("Dioxus"));
+    assert!(outcome.should_close);
+    assert!(!outcome.changed);
+
+    // Because input_value is restored to the full label "Dioxus", reopening the popup
+    // without editing the query bypasses filtering so all options remain visible.
+    let restored_input = outcome.next_input_value.as_deref().unwrap_or_default();
+    assert!(should_bypass_filtering(
+        ComboboxMode::Single,
+        false,
+        restored_input,
+        Some("Dioxus"),
+    ));
 }
 
 #[test]

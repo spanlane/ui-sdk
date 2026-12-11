@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     foundation::{
         overlay::{DismissBehavior, PlacementAlign, PlacementSide, PortalHost, Presence},
-        shared::ScopeHandle,
+        shared::{Direction, ScopeHandle},
         state::DataState,
     },
     kernel::{SelectionMode, SelectionModel},
@@ -19,7 +19,10 @@ use super::{
     },
     registry::{MountedOptionRegistry, SelectItemRegistration},
     relationships::SelectRelationships,
-    types::{SELECT_PARTS, SelectItemData, SelectMode, SelectPart},
+    types::{
+        ItemAlignedPosition, ItemAlignedPositionInput, SELECT_PARTS, SelectItemData, SelectMode,
+        SelectPart,
+    },
 };
 
 /// Overlay open, portal, presence, and dismiss-policy lifecycle for a [`Select`].
@@ -659,5 +662,150 @@ impl Select {
             value: item_val.to_owned(),
             label: item_val.to_owned(),
         }
+    }
+}
+
+/// Computes fixed-viewport item-aligned geometry that overlays the selected (or first) option
+/// directly over the trigger text, clamped within viewport margins.
+///
+/// Returns `fell_back_to_popper: true` when required geometry is missing, non-finite,
+/// degenerate, or the trigger lies outside the viewport.
+pub fn compute_item_aligned_position(input: &ItemAlignedPositionInput) -> ItemAlignedPosition {
+    let fallback = ItemAlignedPosition {
+        top: 0.0,
+        left: 0.0,
+        min_width: 0.0,
+        height: 0.0,
+        scroll_top: 0.0,
+        fell_back_to_popper: true,
+    };
+
+    let Some(selected_item_rect) = input.selected_item_rect else {
+        return fallback;
+    };
+
+    if !input.window_width.is_finite()
+        || !input.window_height.is_finite()
+        || !input.trigger_rect.x.is_finite()
+        || !input.trigger_rect.y.is_finite()
+        || !input.trigger_rect.width.is_finite()
+        || !input.trigger_rect.height.is_finite()
+        || !input.content_rect.width.is_finite()
+        || !input.content_rect.height.is_finite()
+        || !selected_item_rect.height.is_finite()
+    {
+        return fallback;
+    }
+
+    if input.window_width <= 0.0
+        || input.window_height <= 0.0
+        || input.trigger_rect.width <= 0.0
+        || input.trigger_rect.height <= 0.0
+        || input.content_rect.width <= 0.0
+        || input.content_rect.height <= 0.0
+        || selected_item_rect.height <= 0.0
+    {
+        return fallback;
+    }
+
+    // Trigger completely outside viewport cannot host an item-aligned overlay over itself.
+    if input.trigger_rect.bottom() < 0.0 || input.trigger_rect.top() > input.window_height {
+        return fallback;
+    }
+
+    let margin = if input.content_margin.is_finite() {
+        input.content_margin.max(0.0)
+    } else {
+        0.0
+    };
+    let available_width = input.window_width - margin * 2.0;
+    let available_height = input.window_height - margin * 2.0;
+    if available_width <= 0.0 || available_height <= 0.0 {
+        return fallback;
+    }
+
+    // Horizontal positioning: align item text edge with trigger value text edge.
+    let value_rect = input.value_rect.unwrap_or(input.trigger_rect);
+    let item_text_rect = input.selected_item_text_rect.unwrap_or(selected_item_rect);
+
+    let (min_width, left) = match input.direction {
+        Direction::Ltr => {
+            let item_text_offset = item_text_rect.left() - input.content_rect.left();
+            let raw_left = value_rect.left() - item_text_offset;
+            let left_delta = input.trigger_rect.left() - raw_left;
+            let min_width = (input.trigger_rect.width + left_delta).max(input.trigger_rect.width);
+            let content_width = min_width.max(input.content_rect.width);
+            let right_edge = input.window_width - margin;
+            let max_left = (right_edge - content_width).max(margin);
+            (min_width, raw_left.clamp(margin, max_left))
+        }
+        Direction::Rtl => {
+            let item_text_offset = input.content_rect.right() - item_text_rect.right();
+            let raw_right_edge = value_rect.right() + item_text_offset;
+            let right_delta = raw_right_edge - input.trigger_rect.right();
+            let min_width = (input.trigger_rect.width + right_delta).max(input.trigger_rect.width);
+            let content_width = min_width.max(input.content_rect.width);
+            let raw_left = raw_right_edge - content_width;
+            let right_edge = input.window_width - margin;
+            let max_left = (right_edge - content_width).max(margin);
+            (min_width, raw_left.clamp(margin, max_left))
+        }
+    };
+
+    // Vertical positioning: align selected item midpoint with trigger midpoint.
+    let items_height = if input.viewport_scroll_height.is_finite() && input.viewport_scroll_height > 0.0
+    {
+        input.viewport_scroll_height
+    } else {
+        input.content_rect.height
+    };
+    let chrome_top = input.content_border_top.max(0.0) + input.content_padding_top.max(0.0);
+    let chrome_bottom = input.content_padding_bottom.max(0.0) + input.content_border_bottom.max(0.0);
+    let full_content_height = chrome_top + items_height + chrome_bottom;
+
+    let selected_item_half_height = selected_item_rect.height * 0.5;
+    let min_content_height = (selected_item_rect.height * 5.0)
+        .min(full_content_height)
+        .min(available_height);
+
+    let trigger_middle_y = input.trigger_rect.top() + input.trigger_rect.height * 0.5;
+    let item_offset_top = if input.selected_item_offset_top.is_finite() {
+        input.selected_item_offset_top.max(0.0)
+    } else {
+        0.0
+    };
+    let content_top_to_item_middle = chrome_top + item_offset_top + selected_item_half_height;
+    let ideal_top = trigger_middle_y - content_top_to_item_middle;
+
+    let (top, height, scroll_top) = if full_content_height <= available_height {
+        let height = full_content_height;
+        let max_top = (input.window_height - margin - height).max(margin);
+        let top = ideal_top.clamp(margin, max_top);
+        (top, height, 0.0)
+    } else {
+        let top_candidate = ideal_top.max(margin);
+        let available_below = (input.window_height - margin - top_candidate).max(0.0);
+        let (top, height) = if available_below >= min_content_height {
+            (
+                top_candidate,
+                full_content_height.min(available_below).min(available_height),
+            )
+        } else {
+            let height = min_content_height.min(available_height);
+            let top = (input.window_height - margin - height).max(margin);
+            (top, height)
+        };
+        let max_scroll = (full_content_height - height).max(0.0);
+        let scroll_top = (top + content_top_to_item_middle - trigger_middle_y).clamp(0.0, max_scroll);
+        (top, height, scroll_top)
+    };
+
+    ItemAlignedPosition {
+        top,
+        left,
+        min_width,
+        height,
+        scroll_top,
+        fell_back_to_popper: false,
     }
 }

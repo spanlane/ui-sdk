@@ -187,3 +187,111 @@ fn select_hover_highlight_attrs_and_relationships_contract() {
     assert_eq!(disabled_item.aria_disabled(), Some("true"));
     assert_eq!(disabled_item.data_disabled(), Some(""));
 }
+
+#[test]
+fn select_position_enum_defaults_to_item_aligned_and_maps_strings() {
+    assert_eq!(SelectPosition::default(), SelectPosition::ItemAligned);
+    assert_eq!(SelectPosition::ItemAligned.as_str(), "item-aligned");
+    assert!(SelectPosition::ItemAligned.is_item_aligned());
+    assert!(!SelectPosition::ItemAligned.is_popper());
+
+    assert_eq!(SelectPosition::Popper.as_str(), "popper");
+    assert!(SelectPosition::Popper.is_popper());
+    assert!(!SelectPosition::Popper.is_item_aligned());
+}
+
+#[test]
+fn compute_item_aligned_position_aligns_ltr_rtl_scroll_and_fallback() {
+    // 1. Exact LTR alignment when full content fits inside viewport.
+    let ltr_input = ItemAlignedPositionInput {
+        trigger_rect: Rect2D::new(200.0, 282.0, 180.0, 36.0), // middle_y = 300.0
+        value_rect: Some(Rect2D::new(212.0, 290.0, 100.0, 20.0)),
+        content_rect: Rect2D::new(0.0, 0.0, 180.0, 168.0),
+        selected_item_rect: Some(Rect2D::new(4.0, 68.0, 172.0, 32.0)),
+        selected_item_text_rect: Some(Rect2D::new(24.0, 74.0, 100.0, 20.0)), // offset 24px from content left
+        viewport_scroll_height: 160.0,
+        selected_item_offset_top: 64.0, // item #3 (index 2 * 32px), middle = 64 + 16 = 80
+        content_border_top: 1.0,
+        content_padding_top: 3.0, // chrome_top = 4.0 -> content_top_to_item_middle = 84.0
+        content_padding_bottom: 3.0,
+        content_border_bottom: 1.0, // full_content_height = 168.0
+        window_width: 1280.0,
+        window_height: 800.0,
+        content_margin: SELECT_ITEM_ALIGNED_CONTENT_MARGIN,
+        direction: Direction::Ltr,
+    };
+    let ltr = compute_item_aligned_position(&ltr_input);
+    assert!(!ltr.fell_back_to_popper);
+    // raw_left = value_rect.left (212) - item_text_offset (24) = 188
+    assert_eq!(ltr.left, 188.0);
+    // min_width = trigger.width (180) + (200 - 188) = 192
+    assert_eq!(ltr.min_width, 192.0);
+    // top = trigger_middle_y (300) - content_top_to_item_middle (84) = 216
+    assert_eq!(ltr.top, 216.0);
+    assert_eq!(ltr.height, 168.0);
+    assert_eq!(ltr.scroll_top, 0.0);
+
+    // 2. Long scrollable list with top overflow computes scroll_top to preserve item alignment.
+    let long_input = ItemAlignedPositionInput {
+        trigger_rect: Rect2D::new(200.0, 382.0, 180.0, 36.0), // middle_y = 400.0
+        value_rect: None,
+        content_rect: Rect2D::new(0.0, 0.0, 180.0, 960.0),
+        selected_item_rect: Some(Rect2D::new(0.0, 480.0, 180.0, 32.0)),
+        selected_item_text_rect: None,
+        viewport_scroll_height: 960.0,
+        selected_item_offset_top: 480.0, // middle = 496.0
+        content_border_top: 0.0,
+        content_padding_top: 0.0,
+        content_padding_bottom: 0.0,
+        content_border_bottom: 0.0,
+        window_width: 1280.0,
+        window_height: 800.0,
+        content_margin: 10.0, // available_height = 780.0
+        direction: Direction::Ltr,
+    };
+    let long_pos = compute_item_aligned_position(&long_input);
+    assert!(!long_pos.fell_back_to_popper);
+    assert_eq!(long_pos.top, 10.0);
+    assert_eq!(long_pos.height, 780.0);
+    // top (10) + content_top_to_item_middle (496) - scroll_top (106) == trigger_middle_y (400)
+    assert_eq!(long_pos.scroll_top, 106.0);
+
+    // 3. RTL horizontal alignment keeps content aligned with right edge of value text.
+    let rtl_input = ItemAlignedPositionInput {
+        trigger_rect: Rect2D::new(900.0, 282.0, 180.0, 36.0), // right = 1080
+        value_rect: Some(Rect2D::new(968.0, 290.0, 100.0, 20.0)), // right = 1068
+        content_rect: Rect2D::new(0.0, 0.0, 180.0, 160.0),    // right = 180
+        selected_item_rect: Some(Rect2D::new(0.0, 32.0, 180.0, 32.0)),
+        selected_item_text_rect: Some(Rect2D::new(56.0, 38.0, 100.0, 20.0)), // right = 156, offset from content right = 24
+        viewport_scroll_height: 160.0,
+        selected_item_offset_top: 32.0,
+        content_border_top: 0.0,
+        content_padding_top: 0.0,
+        content_padding_bottom: 0.0,
+        content_border_bottom: 0.0,
+        window_width: 1280.0,
+        window_height: 800.0,
+        content_margin: 10.0,
+        direction: Direction::Rtl,
+    };
+    let rtl = compute_item_aligned_position(&rtl_input);
+    assert!(!rtl.fell_back_to_popper);
+    // raw_right_edge = 1068 + 24 = 1092, right_delta = 1092 - 1080 = 12, min_width = 192
+    // raw_left = 1092 - 192 = 900
+    assert_eq!(rtl.min_width, 192.0);
+    assert_eq!(rtl.left, 900.0);
+
+    // 4. Missing selected item falls back to popper.
+    let missing_item = ItemAlignedPositionInput {
+        selected_item_rect: None,
+        ..ltr_input
+    };
+    assert!(compute_item_aligned_position(&missing_item).fell_back_to_popper);
+
+    // 5. Off-screen trigger falls back to popper.
+    let offscreen = ItemAlignedPositionInput {
+        trigger_rect: Rect2D::new(200.0, -100.0, 180.0, 36.0),
+        ..ltr_input
+    };
+    assert!(compute_item_aligned_position(&offscreen).fell_back_to_popper);
+}
