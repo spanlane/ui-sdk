@@ -43,7 +43,7 @@ pub fn get_decimal_count(val: f64) -> usize {
         return 0;
     }
     let s = val.to_string();
-    if let Some(pos) = s.find(|c| c == 'e' || c == 'E') {
+    if let Some(pos) = s.find(['e', 'E']) {
         let (base, exp_str) = s.split_at(pos);
         let exp: i32 = exp_str[1..].parse().unwrap_or(0);
         let base_decimals = if let Some(dot_pos) = base.find('.') {
@@ -373,7 +373,10 @@ pub fn validate_minimum_distance(
         } else {
             round_to_precision(diff, 12)
         };
-        if !(clean_diff >= clean_min_distance) {
+        if !matches!(
+            clean_diff.partial_cmp(&clean_min_distance),
+            Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal)
+        ) {
             return false;
         }
     }

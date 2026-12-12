@@ -273,6 +273,9 @@ pub fn initial_focus_selection(value: &str, max_length: usize) -> PinInputSelect
     PinInputSelection::range(start, val_len, PinInputSelectionDirection::None)
 }
 
+/// Indexed cell bounding box `(index, (left, top, right, bottom))` used for pointer hit-testing.
+pub type PinCellRect = (usize, (f64, f64, f64, f64));
+
 /// Resolves a pointer coordinate `(client_x, client_y)` against rendered cell bounding boxes
 /// `(index, (left, top, right, bottom))`.
 ///
@@ -282,7 +285,7 @@ pub fn initial_focus_selection(value: &str, max_length: usize) -> PinInputSelect
 ///    closest cell whose vertical span contains `client_y`, or falls back to the nearest cell
 ///    overall by distance to its bounding rectangle (tie-broken by horizontal center distance).
 pub fn resolve_pin_cell_hit(
-    cell_rects: &[(usize, (f64, f64, f64, f64))],
+    cell_rects: &[PinCellRect],
     client_x: f64,
     client_y: f64,
 ) -> Option<usize> {
@@ -357,7 +360,7 @@ pub fn target_selection_for_cell_click(
 /// Resolves a pointer coordinate against cell bounding boxes and computes the target
 /// [`PinInputSelection`] for `value` and `max_length`.
 pub fn resolve_pin_pointer_selection(
-    cell_rects: &[(usize, (f64, f64, f64, f64))],
+    cell_rects: &[PinCellRect],
     client_x: f64,
     client_y: f64,
     value: &str,

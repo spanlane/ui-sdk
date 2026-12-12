@@ -14,22 +14,31 @@ use crate::{
     kernel::PreventableEvent,
 };
 
-pub const NAVIGATION_MENU_DEFAULT_DELAY_MS: u64 = 200;
+pub const NAVIGATION_MENU_DEFAULT_DELAY_MS: u64 = 50;
+pub const NAVIGATION_MENU_DEFAULT_CLOSE_DELAY_MS: u64 = 50;
 pub const NAVIGATION_MENU_DEFAULT_SKIP_DELAY_MS: u64 = 300;
-pub const NAVIGATION_MENU_CLOSE_GRACE_MS: u64 = 150;
+pub const NAVIGATION_MENU_CLOSE_GRACE_MS: u64 = NAVIGATION_MENU_DEFAULT_CLOSE_DELAY_MS;
 pub const NAVIGATION_MENU_POINTER_CLICK_GUARD_MS: u64 = 300;
+pub const PATIENT_CLICK_THRESHOLD_MS: u64 = 500;
+pub const NAVIGATION_MENU_LINK_DEFAULT_CLOSE_ON_CLICK: bool = false;
 pub const NAVIGATION_MENU_GEOMETRY_NAMESPACE: &str = "navigation-menu";
 
-pub const NAVIGATION_MENU_PARTS: [NavigationMenuPart; 9] = [
+pub const NAVIGATION_MENU_PARTS: [NavigationMenuPart; 15] = [
     NavigationMenuPart::Root,
     NavigationMenuPart::Sub,
     NavigationMenuPart::List,
     NavigationMenuPart::Item,
     NavigationMenuPart::Trigger,
+    NavigationMenuPart::Icon,
     NavigationMenuPart::Content,
     NavigationMenuPart::Link,
     NavigationMenuPart::Indicator,
+    NavigationMenuPart::Portal,
+    NavigationMenuPart::Positioner,
+    NavigationMenuPart::Popup,
     NavigationMenuPart::Viewport,
+    NavigationMenuPart::Arrow,
+    NavigationMenuPart::Backdrop,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -40,10 +49,16 @@ pub enum NavigationMenuPart {
     List,
     Item,
     Trigger,
+    Icon,
     Content,
     Link,
     Indicator,
+    Portal,
+    Positioner,
+    Popup,
     Viewport,
+    Arrow,
+    Backdrop,
 }
 
 impl NavigationMenuPart {
@@ -54,10 +69,155 @@ impl NavigationMenuPart {
             Self::List => "list",
             Self::Item => "item",
             Self::Trigger => "trigger",
+            Self::Icon => "icon",
             Self::Content => "content",
             Self::Link => "link",
             Self::Indicator => "indicator",
+            Self::Portal => "portal",
+            Self::Positioner => "positioner",
+            Self::Popup => "popup",
             Self::Viewport => "viewport",
+            Self::Arrow => "arrow",
+            Self::Backdrop => "backdrop",
+        }
+    }
+}
+
+/// Physical activation direction between consecutive navigation menu triggers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum NavigationMenuActivationDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl NavigationMenuActivationDirection {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Up => "up",
+            Self::Down => "down",
+        }
+    }
+}
+
+/// Reason why a navigation menu open or value state change occurred.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum NavigationMenuOpenChangeReason {
+    TriggerPress,
+    TriggerHover,
+    OutsidePress,
+    ListNavigation,
+    FocusOut,
+    EscapeKey,
+    LinkPress,
+    ImperativeAction,
+    #[default]
+    None,
+}
+
+impl NavigationMenuOpenChangeReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TriggerPress => "trigger-press",
+            Self::TriggerHover => "trigger-hover",
+            Self::OutsidePress => "outside-press",
+            Self::ListNavigation => "list-navigation",
+            Self::FocusOut => "focus-out",
+            Self::EscapeKey => "escape-key",
+            Self::LinkPress => "link-press",
+            Self::ImperativeAction => "imperative-action",
+            Self::None => "none",
+        }
+    }
+
+    pub const fn should_restore_focus(self) -> bool {
+        !matches!(self, Self::TriggerHover | Self::OutsidePress | Self::FocusOut)
+    }
+}
+
+/// Transition lifecycle phase projected to `data-starting-style` / `data-ending-style`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum NavigationMenuTransitionStatus {
+    #[default]
+    Idle,
+    Starting,
+    Ending,
+}
+
+impl NavigationMenuTransitionStatus {
+    pub const fn is_starting(self) -> bool {
+        matches!(self, Self::Starting)
+    }
+
+    pub const fn is_ending(self) -> bool {
+        matches!(self, Self::Ending)
+    }
+
+    pub const fn data_starting_style(self) -> Option<&'static str> {
+        if self.is_starting() { Some("") } else { None }
+    }
+
+    pub const fn data_ending_style(self) -> Option<&'static str> {
+        if self.is_ending() { Some("") } else { None }
+    }
+}
+
+/// Measured dimensions of the navigation menu popup or positioner in CSS pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct NavigationMenuPopupSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+impl NavigationMenuPopupSize {
+    pub const fn new(width: f64, height: f64) -> Self {
+        Self { width, height }
+    }
+
+    pub fn is_positive(self) -> bool {
+        self.width > 0.0 && self.height > 0.0
+    }
+}
+
+/// CSS sizing mode for `--popup-width` / `--popup-height` (`auto` when idle, fixed pixels during transitions).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum NavigationMenuPopupSizeMode {
+    #[default]
+    Auto,
+    Fixed(NavigationMenuPopupSize),
+}
+
+impl NavigationMenuPopupSizeMode {
+    pub const fn is_auto(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    pub const fn fixed(self) -> Option<NavigationMenuPopupSize> {
+        match self {
+            Self::Auto => None,
+            Self::Fixed(size) => Some(size),
+        }
+    }
+
+    pub fn css_width(self) -> String {
+        match self {
+            Self::Auto => "auto".to_string(),
+            Self::Fixed(size) => format!("{}px", size.width),
+        }
+    }
+
+    pub fn css_height(self) -> String {
+        match self {
+            Self::Auto => "auto".to_string(),
+            Self::Fixed(size) => format!("{}px", size.height),
         }
     }
 }

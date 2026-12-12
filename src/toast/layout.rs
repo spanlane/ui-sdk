@@ -7,6 +7,72 @@ use alloc::{
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+use crate::foundation::shared::format_compact_f64;
+
+pub const TOAST_CSS_VAR_INDEX: &str = "--toast-index";
+pub const TOAST_CSS_VAR_OFFSET_Y: &str = "--toast-offset-y";
+pub const TOAST_CSS_VAR_HEIGHT: &str = "--toast-height";
+pub const TOAST_CSS_VAR_FRONTMOST_HEIGHT: &str = "--toast-frontmost-height";
+pub const TOAST_CSS_VAR_SWIPE_MOVEMENT_X: &str = "--toast-swipe-movement-x";
+pub const TOAST_CSS_VAR_SWIPE_MOVEMENT_Y: &str = "--toast-swipe-movement-y";
+
+/// CSS custom properties emitted for an individual toast root card.
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToastRootStyleVars {
+    pub index: usize,
+    pub offset_y: f64,
+    pub height: Option<f64>,
+    pub swipe_movement_x: f64,
+    pub swipe_movement_y: f64,
+}
+
+impl ToastRootStyleVars {
+    pub fn to_style_string(&self) -> String {
+        let mut parts = Vec::with_capacity(5);
+        parts.push(format!("{TOAST_CSS_VAR_INDEX}: {};", self.index));
+        parts.push(format!(
+            "{TOAST_CSS_VAR_OFFSET_Y}: {}px;",
+            format_compact_f64(self.offset_y)
+        ));
+        if let Some(height) = self.height.filter(|h| h.is_finite() && *h > 0.0) {
+            parts.push(format!(
+                "{TOAST_CSS_VAR_HEIGHT}: {}px;",
+                format_compact_f64(height)
+            ));
+        }
+        parts.push(format!(
+            "{TOAST_CSS_VAR_SWIPE_MOVEMENT_X}: {}px;",
+            format_compact_f64(self.swipe_movement_x)
+        ));
+        parts.push(format!(
+            "{TOAST_CSS_VAR_SWIPE_MOVEMENT_Y}: {}px;",
+            format_compact_f64(self.swipe_movement_y)
+        ));
+        parts.join(" ")
+    }
+}
+
+/// Raw zero-gap vertical offset entry for a toast in DOM order.
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToastRawOffsetEntry {
+    pub dom_index: usize,
+    pub visible_index: Option<usize>,
+    pub offset_y: f64,
+    pub height: f64,
+}
+
+impl ToastRawOffsetEntry {
+    #[inline]
+    pub const fn visible_index_isize(&self) -> isize {
+        match self.visible_index {
+            Some(idx) => idx as isize,
+            None => -1,
+        }
+    }
+}
+
 /// Layout coordinates and transform properties published to CSS custom variables for each toast card.
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +103,35 @@ impl ToastComputedStyle {
 pub struct ToastStackLayout;
 
 impl ToastStackLayout {
+    /// Computes raw preceding height sums with zero gap baked in.
+    ///
+    /// Each input tuple is `(height, is_ending)`. Ending toasts contribute `0.0` height
+    /// and receive `visible_index = None` (`-1`).
+    pub fn compute_raw_offsets(items: &[(f64, bool)]) -> Vec<ToastRawOffsetEntry> {
+        let mut out = Vec::with_capacity(items.len());
+        let mut visible_index = 0usize;
+        let mut offset_y = 0.0_f64;
+
+        for (dom_index, &(raw_height, is_ending)) in items.iter().enumerate() {
+            let height = if is_ending || !raw_height.is_finite() || raw_height < 0.0 {
+                0.0
+            } else {
+                raw_height
+            };
+            out.push(ToastRawOffsetEntry {
+                dom_index,
+                visible_index: if is_ending { None } else { Some(visible_index) },
+                offset_y,
+                height,
+            });
+            offset_y += height;
+            if !is_ending {
+                visible_index += 1;
+            }
+        }
+        out
+    }
+
     /// Computes declarative stacking geometry for an array of toast heights.
     ///
     /// In collapsed mode:

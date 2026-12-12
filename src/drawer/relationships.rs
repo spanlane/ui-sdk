@@ -7,12 +7,18 @@ pub struct DrawerRelationships {
     scope: ScopeHandle,
     root_id: String,
     trigger_id: String,
+    backdrop_id: String,
     overlay_id: String,
+    viewport_id: String,
+    popup_id: String,
     content_id: String,
     title_id: String,
     description_id: String,
     close_id: String,
     handle_id: String,
+    swipe_handle_id: String,
+    indent_id: String,
+    indent_background_id: String,
     outlet_id: String,
     focus_guard_before_id: String,
     focus_guard_after_id: String,
@@ -23,12 +29,18 @@ impl DrawerRelationships {
         Self {
             root_id: scope.token(),
             trigger_id: scope.qualify("trigger"),
+            backdrop_id: scope.qualify("backdrop"),
             overlay_id: scope.qualify("overlay"),
+            viewport_id: scope.qualify("viewport"),
+            popup_id: scope.qualify("popup"),
             content_id: scope.qualify("content"),
             title_id: scope.qualify("title"),
             description_id: scope.qualify("description"),
             close_id: scope.qualify("close"),
             handle_id: scope.qualify("handle"),
+            swipe_handle_id: scope.qualify("swipe-handle"),
+            indent_id: scope.qualify("indent"),
+            indent_background_id: scope.qualify("indent-background"),
             outlet_id: scope.qualify("outlet"),
             focus_guard_before_id: scope.qualify("focus-guard-before"),
             focus_guard_after_id: scope.qualify("focus-guard-after"),
@@ -54,6 +66,15 @@ impl DrawerRelationships {
         self.content_id = content_id.into();
     }
 
+    pub fn with_popup_id(mut self, popup_id: impl Into<String>) -> Self {
+        self.popup_id = popup_id.into();
+        self
+    }
+
+    pub fn set_popup_id(&mut self, popup_id: impl Into<String>) {
+        self.popup_id = popup_id.into();
+    }
+
     pub fn with_outlet_id(mut self, outlet_id: impl Into<String>) -> Self {
         self.outlet_id = outlet_id.into();
         self
@@ -75,8 +96,20 @@ impl DrawerRelationships {
         &self.trigger_id
     }
 
+    pub fn backdrop_id(&self) -> &str {
+        &self.backdrop_id
+    }
+
     pub fn overlay_id(&self) -> &str {
         &self.overlay_id
+    }
+
+    pub fn viewport_id(&self) -> &str {
+        &self.viewport_id
+    }
+
+    pub fn popup_id(&self) -> &str {
+        &self.popup_id
     }
 
     pub fn content_id(&self) -> &str {
@@ -97,6 +130,18 @@ impl DrawerRelationships {
 
     pub fn handle_id(&self) -> &str {
         &self.handle_id
+    }
+
+    pub fn swipe_handle_id(&self) -> &str {
+        &self.swipe_handle_id
+    }
+
+    pub fn indent_id(&self) -> &str {
+        &self.indent_id
+    }
+
+    pub fn indent_background_id(&self) -> &str {
+        &self.indent_background_id
     }
 
     pub fn outlet_id(&self) -> &str {

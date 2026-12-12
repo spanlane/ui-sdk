@@ -36,7 +36,7 @@ impl CollapsibleRelationships {
     pub fn trigger_id_for_ordinal(&self, ordinal: usize) -> String {
         match ordinal {
             0 => self.trigger_id.clone(),
-            n => self.scope.qualify(&format!("trigger-{n}")),
+            n => self.scope.qualify(format!("trigger-{n}")),
         }
     }
 

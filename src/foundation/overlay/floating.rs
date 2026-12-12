@@ -118,6 +118,8 @@ pub enum PlacementSide {
     #[default]
     Bottom,
     Left,
+    InlineStart,
+    InlineEnd,
 }
 
 impl PlacementSide {
@@ -127,6 +129,8 @@ impl PlacementSide {
             Self::Right => "right",
             Self::Bottom => "bottom",
             Self::Left => "left",
+            Self::InlineStart => "inline-start",
+            Self::InlineEnd => "inline-end",
         }
     }
 
@@ -136,6 +140,39 @@ impl PlacementSide {
             Self::Right => Self::Left,
             Self::Bottom => Self::Top,
             Self::Left => Self::Right,
+            Self::InlineStart => Self::InlineEnd,
+            Self::InlineEnd => Self::InlineStart,
+        }
+    }
+
+    pub const fn is_logical(self) -> bool {
+        matches!(self, Self::InlineStart | Self::InlineEnd)
+    }
+
+    /// Resolves logical inline sides (`InlineStart`, `InlineEnd`) into physical
+    /// horizontal sides (`Left`, `Right`) according to `direction`.
+    pub const fn resolve_physical(self, direction: Direction) -> Self {
+        match (self, direction) {
+            (Self::InlineStart, Direction::Ltr) => Self::Left,
+            (Self::InlineStart, Direction::Rtl) => Self::Right,
+            (Self::InlineEnd, Direction::Ltr) => Self::Right,
+            (Self::InlineEnd, Direction::Rtl) => Self::Left,
+            (other, _) => other,
+        }
+    }
+
+    /// Projects a rendered physical side back to a logical side when `requested`
+    /// was specified as `InlineStart` or `InlineEnd`.
+    pub const fn to_logical(self, requested: Self, direction: Direction) -> Self {
+        if !requested.is_logical() {
+            return self;
+        }
+        match (self, direction) {
+            (Self::Left, Direction::Ltr) => Self::InlineStart,
+            (Self::Left, Direction::Rtl) => Self::InlineEnd,
+            (Self::Right, Direction::Ltr) => Self::InlineEnd,
+            (Self::Right, Direction::Rtl) => Self::InlineStart,
+            (other, _) => other,
         }
     }
 }
@@ -175,6 +212,187 @@ impl StickyStrategy {
             Self::Partial => "partial",
             Self::Always => "always",
         }
+    }
+}
+
+/// CSS `position` strategy used by a floating positioner element.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum FloatingPositionMethod {
+    #[default]
+    Absolute,
+    Fixed,
+}
+
+impl FloatingPositionMethod {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Absolute => "absolute",
+            Self::Fixed => "fixed",
+        }
+    }
+}
+
+/// Collision-avoidance behavior along either the side or alignment axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum FloatingCollisionAvoidanceMode {
+    #[default]
+    Flip,
+    Shift,
+    None,
+}
+
+impl FloatingCollisionAvoidanceMode {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Flip => "flip",
+            Self::Shift => "shift",
+            Self::None => "none",
+        }
+    }
+}
+
+/// Perpendicular-axis fallback preference when neither side on the primary axis fits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum FloatingFallbackAxisSide {
+    None,
+    Start,
+    #[default]
+    End,
+}
+
+impl FloatingFallbackAxisSide {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Start => "start",
+            Self::End => "end",
+        }
+    }
+}
+
+/// Structured collision-avoidance configuration for floating overlays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct FloatingCollisionAvoidance {
+    pub side: FloatingCollisionAvoidanceMode,
+    pub align: FloatingCollisionAvoidanceMode,
+    pub fallback_axis_side: FloatingFallbackAxisSide,
+}
+
+impl Default for FloatingCollisionAvoidance {
+    fn default() -> Self {
+        Self::popup()
+    }
+}
+
+impl FloatingCollisionAvoidance {
+    pub const fn new(
+        side: FloatingCollisionAvoidanceMode,
+        align: FloatingCollisionAvoidanceMode,
+        fallback_axis_side: FloatingFallbackAxisSide,
+    ) -> Self {
+        Self {
+            side,
+            align,
+            fallback_axis_side,
+        }
+    }
+
+    /// Flip side and alignment while disallowing perpendicular-axis fallback.
+    pub const fn dropdown() -> Self {
+        Self {
+            side: FloatingCollisionAvoidanceMode::Flip,
+            align: FloatingCollisionAvoidanceMode::Flip,
+            fallback_axis_side: FloatingFallbackAxisSide::None,
+        }
+    }
+
+    /// Flip side and alignment, falling back to the logical end side on the perpendicular axis.
+    pub const fn popup() -> Self {
+        Self {
+            side: FloatingCollisionAvoidanceMode::Flip,
+            align: FloatingCollisionAvoidanceMode::Flip,
+            fallback_axis_side: FloatingFallbackAxisSide::End,
+        }
+    }
+
+    /// Shift along both axes without flipping sides or falling back perpendicularly.
+    pub const fn shift_only() -> Self {
+        Self {
+            side: FloatingCollisionAvoidanceMode::Shift,
+            align: FloatingCollisionAvoidanceMode::Shift,
+            fallback_axis_side: FloatingFallbackAxisSide::None,
+        }
+    }
+}
+
+/// Horizontal inset property used by [`FloatingPositionStyleMode::InsetAdaptiveOrigin`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum FloatingInsetSideX {
+    #[default]
+    Left,
+    Right,
+}
+
+impl FloatingInsetSideX {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
+/// Vertical inset property used by [`FloatingPositionStyleMode::InsetAdaptiveOrigin`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum FloatingInsetSideY {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl FloatingInsetSideY {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+}
+
+/// Style emission strategy for floating positioner coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum FloatingPositionStyleMode {
+    #[default]
+    TransformTranslate,
+    InsetAdaptiveOrigin {
+        side_x: FloatingInsetSideX,
+        side_y: FloatingInsetSideY,
+    },
+}
+
+impl FloatingPositionStyleMode {
+    /// Derives adaptive inset origin sides for a placement side:
+    /// - physical `Left` -> `side_x = Right`, `side_y = Top`
+    /// - physical `Top` -> `side_x = Left`, `side_y = Bottom`
+    /// - physical `Right` | `Bottom` -> `side_x = Left`, `side_y = Top`
+    pub const fn adaptive_origin_for_side(side: PlacementSide, direction: Direction) -> Self {
+        let physical = side.resolve_physical(direction);
+        let side_x = match physical {
+            PlacementSide::Left => FloatingInsetSideX::Right,
+            _ => FloatingInsetSideX::Left,
+        };
+        let side_y = match physical {
+            PlacementSide::Top => FloatingInsetSideY::Bottom,
+            _ => FloatingInsetSideY::Top,
+        };
+        Self::InsetAdaptiveOrigin { side_x, side_y }
     }
 }
 
@@ -222,12 +440,26 @@ impl FloatingReadiness {
     pub fn position_style(&self, placement: Option<&FloatingPlacement>) -> String {
         match (self, placement) {
             (Self::Ready, Some(p)) => {
-                let geom = p.geometry();
-                format!(
-                    "position: fixed; left: 0px; top: 0px; transform: translate({}px, {}px); visibility: visible; pointer-events: auto;",
-                    geom.x(),
-                    geom.y()
-                )
+                let pos = p.position_method().as_str();
+                match p.style_mode() {
+                    FloatingPositionStyleMode::TransformTranslate => {
+                        let geom = p.geometry();
+                        format!(
+                            "position: {pos}; left: 0px; top: 0px; transform: translate({}px, {}px); visibility: visible; pointer-events: auto;",
+                            geom.x(),
+                            geom.y()
+                        )
+                    }
+                    FloatingPositionStyleMode::InsetAdaptiveOrigin { side_x, side_y } => {
+                        format!(
+                            "position: {pos}; {}: {}px; {}: {}px; visibility: visible; pointer-events: auto;",
+                            side_x.as_str(),
+                            p.inset_x(),
+                            side_y.as_str(),
+                            p.inset_y()
+                        )
+                    }
+                }
             }
             _ => Self::unpositioned_style().to_string(),
         }
@@ -275,6 +507,10 @@ pub struct FloatingPlacement {
     geometry: GeometryVars,
     arrow: FloatingArrowPosition,
     reference_hidden: bool,
+    position_method: FloatingPositionMethod,
+    style_mode: FloatingPositionStyleMode,
+    inset_x: f32,
+    inset_y: f32,
 }
 
 impl FloatingPlacement {
@@ -285,13 +521,51 @@ impl FloatingPlacement {
         arrow: FloatingArrowPosition,
         reference_hidden: bool,
     ) -> Self {
+        let inset_x = geometry.x();
+        let inset_y = geometry.y();
         Self {
             side,
             align,
             geometry,
             arrow,
             reference_hidden,
+            position_method: FloatingPositionMethod::Fixed,
+            style_mode: FloatingPositionStyleMode::TransformTranslate,
+            inset_x,
+            inset_y,
         }
+    }
+
+    pub fn with_position_method(mut self, position_method: FloatingPositionMethod) -> Self {
+        self.position_method = position_method;
+        self
+    }
+
+    pub fn with_style_mode(mut self, style_mode: FloatingPositionStyleMode) -> Self {
+        self.style_mode = style_mode;
+        self
+    }
+
+    pub fn with_inset_coords(mut self, inset_x: f32, inset_y: f32) -> Self {
+        self.inset_x = inset_x;
+        self.inset_y = inset_y;
+        self
+    }
+
+    pub const fn position_method(&self) -> FloatingPositionMethod {
+        self.position_method
+    }
+
+    pub const fn style_mode(&self) -> FloatingPositionStyleMode {
+        self.style_mode
+    }
+
+    pub const fn inset_x(&self) -> f32 {
+        self.inset_x
+    }
+
+    pub const fn inset_y(&self) -> f32 {
+        self.inset_y
     }
 
     pub const fn side(&self) -> PlacementSide {
@@ -507,8 +781,9 @@ impl FloatingLayer {
     }
 
     pub fn position(&self, anchor: Rect, content: Size) -> FloatingPlacement {
+        let physical_side = self.side.resolve_physical(self.direction);
         let available_size = self.available_size.unwrap_or_else(|| {
-            default_available_size(anchor, content, self.side, self.side_offset)
+            default_available_size(anchor, content, physical_side, self.side_offset)
         });
 
         self.position_with_available_size(anchor, content, available_size)
@@ -540,10 +815,11 @@ impl FloatingLayer {
         let b_max_y = (boundary.bottom() - padding).max(b_min_y);
 
         let resolved_inline_align = resolve_inline_align(self.align, self.direction);
+        let physical_requested = self.side.resolve_physical(self.direction);
 
         let side = if self.avoid_collisions {
             resolve_side(
-                self.side,
+                physical_requested,
                 anchor,
                 content,
                 b_min_x,
@@ -553,7 +829,7 @@ impl FloatingLayer {
                 self.side_offset,
             )
         } else {
-            self.side
+            physical_requested
         };
 
         let (x, y) = match side {
@@ -581,7 +857,10 @@ impl FloatingLayer {
                 };
                 (x, y)
             }
-            PlacementSide::Left | PlacementSide::Right => {
+            PlacementSide::Left
+            | PlacementSide::Right
+            | PlacementSide::InlineStart
+            | PlacementSide::InlineEnd => {
                 let raw_y = aligned_vertical(anchor, content, self.align) + self.align_offset;
                 let y = if self.avoid_collisions {
                     let max_y = (b_max_y - content.height()).max(b_min_y);
@@ -613,6 +892,7 @@ impl FloatingLayer {
                 aligned_horizontal_point(anchor, resolved_inline_align) - x,
                 content.width(),
             ),
+            PlacementSide::InlineStart | PlacementSide::InlineEnd => unreachable!(),
         };
         let transform_origin_y = match side {
             PlacementSide::Bottom => 0.0,
@@ -621,6 +901,7 @@ impl FloatingLayer {
                 aligned_vertical_point(anchor, self.align) - y,
                 content.height(),
             ),
+            PlacementSide::InlineStart | PlacementSide::InlineEnd => unreachable!(),
         };
 
         let is_y_axis = matches!(side, PlacementSide::Top | PlacementSide::Bottom);
@@ -671,6 +952,7 @@ pub struct GeometryVars {
     y: f32,
     transform_origin_x: f32,
     transform_origin_y: f32,
+    transform_origin_css: Option<String>,
     available_width: f32,
     available_height: f32,
     anchor_width: f32,
@@ -714,6 +996,7 @@ impl GeometryVars {
             y,
             transform_origin_x,
             transform_origin_y,
+            transform_origin_css: None,
             available_width,
             available_height,
             anchor_width,
@@ -721,6 +1004,15 @@ impl GeometryVars {
             content_width,
             content_height,
         }
+    }
+
+    pub fn with_transform_origin_css(mut self, value: impl Into<String>) -> Self {
+        self.transform_origin_css = Some(value.into());
+        self
+    }
+
+    pub fn transform_origin_css(&self) -> Option<&str> {
+        self.transform_origin_css.as_deref()
     }
 
     pub fn with_css_prefix(mut self, css_prefix: impl Into<Cow<'static, str>>) -> Self {
@@ -821,6 +1113,58 @@ impl GeometryVars {
             Self::css_length(self.transform_origin_x),
             Self::css_length(self.transform_origin_y),
         )
+    }
+
+    /// Returns the unprefixed `--transform-origin` CSS value, preferring any
+    /// arrow-aware / shift-aware expression set via [`Self::with_transform_origin_css`].
+    pub fn unprefixed_transform_origin_css_value(&self) -> String {
+        self.transform_origin_css
+            .clone()
+            .unwrap_or_else(|| self.transform_origin_css_value())
+    }
+
+    /// Unprefixed floating CSS custom property pairs:
+    /// `--available-width`, `--available-height`, `--anchor-width`, `--anchor-height`,
+    /// and `--transform-origin`.
+    pub fn unprefixed_css_entries(&self) -> Vec<(String, String)> {
+        vec![
+            (
+                String::from("--available-width"),
+                Self::css_length(self.available_width),
+            ),
+            (
+                String::from("--available-height"),
+                Self::css_length(self.available_height),
+            ),
+            (
+                String::from("--anchor-width"),
+                Self::css_length(self.anchor_width),
+            ),
+            (
+                String::from("--anchor-height"),
+                Self::css_length(self.anchor_height),
+            ),
+            (
+                String::from("--transform-origin"),
+                self.unprefixed_transform_origin_css_value(),
+            ),
+        ]
+    }
+
+    pub fn unprefixed_css_iter(&self) -> impl Iterator<Item = (String, String)> {
+        self.unprefixed_css_entries().into_iter()
+    }
+
+    /// Formats the unprefixed floating CSS custom properties into an inline style string.
+    pub fn unprefixed_css_custom_properties(&self) -> String {
+        serialize_css_custom_properties(&self.unprefixed_css_entries())
+    }
+
+    /// Seeded unprefixed available-size CSS variables emitted prior to the first `Size`
+    /// middleware measurement pass so consumer `max-height: min(..., var(--available-height))`
+    /// declarations resolve cleanly on frame 0.
+    pub const fn unprefixed_seeded_css_custom_properties() -> &'static str {
+        "--available-width: 100vw; --available-height: 100vh;"
     }
 
     fn compatibility_alias_variable_name(prefix: &str, suffix: &str) -> String {
@@ -943,9 +1287,10 @@ pub fn compute_available_size(
     let ov_left = b_left - floating_rect.x();
     let ov_right = floating_rect.right() - b_right;
 
-    let is_y_axis = matches!(side, PlacementSide::Top | PlacementSide::Bottom);
+    let physical_side = side.resolve_physical(direction);
+    let is_y_axis = matches!(physical_side, PlacementSide::Top | PlacementSide::Bottom);
 
-    let mut avail_h = match side {
+    let mut avail_h = match physical_side {
         PlacementSide::Bottom => (b_bottom - floating_rect.y()).min(max_clip_h),
         PlacementSide::Top => (floating_rect.bottom() - b_top).min(max_clip_h),
         PlacementSide::Left | PlacementSide::Right => {
@@ -955,9 +1300,10 @@ pub fn compute_available_size(
                 (b_bottom - floating_rect.y()).min(max_clip_h)
             }
         }
+        PlacementSide::InlineStart | PlacementSide::InlineEnd => unreachable!(),
     };
 
-    let mut avail_w = match side {
+    let mut avail_w = match physical_side {
         PlacementSide::Right => (b_right - floating_rect.x()).min(max_clip_w),
         PlacementSide::Left => (floating_rect.right() - b_left).min(max_clip_w),
         PlacementSide::Top | PlacementSide::Bottom => {
@@ -972,6 +1318,7 @@ pub fn compute_available_size(
                 (b_right - floating_rect.x()).min(max_clip_w)
             }
         }
+        PlacementSide::InlineStart | PlacementSide::InlineEnd => unreachable!(),
     };
 
     if shift_x {
@@ -1046,18 +1393,20 @@ fn available_side_space(
     b_min_y: f32,
     b_max_y: f32,
 ) -> f32 {
-    match side {
+    match side.resolve_physical(Direction::Ltr) {
         PlacementSide::Top => anchor.y() - b_min_y,
         PlacementSide::Right => b_max_x - anchor.right(),
         PlacementSide::Bottom => b_max_y - anchor.bottom(),
         PlacementSide::Left => anchor.x() - b_min_x,
+        PlacementSide::InlineStart | PlacementSide::InlineEnd => unreachable!(),
     }
 }
 
 fn required_side_space(side: PlacementSide, content: Size, side_offset: f32) -> f32 {
-    match side {
+    match side.resolve_physical(Direction::Ltr) {
         PlacementSide::Top | PlacementSide::Bottom => content.height() + side_offset,
         PlacementSide::Right | PlacementSide::Left => content.width() + side_offset,
+        PlacementSide::InlineStart | PlacementSide::InlineEnd => unreachable!(),
     }
 }
 
@@ -1084,7 +1433,7 @@ pub fn arrow_position(
         DEFAULT_ARROW_EDGE_MARGIN
     };
 
-    match side {
+    match side.resolve_physical(Direction::Ltr) {
         PlacementSide::Top | PlacementSide::Bottom => {
             let center_x = anchor.center_x() - x;
             let can_center = content.width() >= margin * 2.0
@@ -1099,6 +1448,7 @@ pub fn arrow_position(
                 && center_y <= content.height() - margin;
             FloatingArrowPosition::new(None, can_center.then_some(center_y), !can_center)
         }
+        PlacementSide::InlineStart | PlacementSide::InlineEnd => unreachable!(),
     }
 }
 
@@ -1171,6 +1521,94 @@ where
     style
 }
 
+/// Formats unprefixed floating CSS variables (`--available-width`, `--available-height`,
+/// `--anchor-width`, `--anchor-height`, `--transform-origin`), seeding `--available-width: 100vw`
+/// and `--available-height: 100vh` when `geometry` is `None` (prior to the first `Size` pass).
+pub fn format_unprefixed_floating_css_vars(geometry: Option<&GeometryVars>) -> String {
+    match geometry {
+        Some(geom) => geom.unprefixed_css_custom_properties(),
+        None => GeometryVars::unprefixed_seeded_css_custom_properties().to_string(),
+    }
+}
+
+/// Computes adaptive inset style mode and `(inset_x, inset_y)` coordinates for
+/// [`FloatingPositionStyleMode::InsetAdaptiveOrigin`]:
+/// - Physical `Left` -> `right = container.width - (raw_x + floating.width)`
+/// - Physical `Top` -> `bottom = container.height - (raw_y + floating.height)`
+/// - Physical `Right` | `Bottom` -> `left = raw_x`, `top = raw_y`
+pub fn compute_adaptive_origin_inset(
+    side: PlacementSide,
+    direction: Direction,
+    raw_x: f32,
+    raw_y: f32,
+    floating_size: Size,
+    container_size: Size,
+) -> (FloatingPositionStyleMode, f32, f32) {
+    let physical = side.resolve_physical(direction);
+    let mode = FloatingPositionStyleMode::adaptive_origin_for_side(physical, direction);
+    let inset_x = if physical == PlacementSide::Left {
+        container_size.width() - (raw_x + floating_size.width())
+    } else {
+        raw_x
+    };
+    let inset_y = if physical == PlacementSide::Top {
+        container_size.height() - (raw_y + floating_size.height())
+    } else {
+        raw_y
+    };
+    (mode, inset_x, inset_y)
+}
+
+/// Computes the arrow-aware and shift-aware CSS `--transform-origin` expression
+/// (`"<crossOrigin> <sideOrigin>"` for vertical sides, `"<sideOrigin> <crossOrigin>"`
+/// for horizontal sides).
+#[allow(clippy::too_many_arguments)]
+pub fn compute_floating_transform_origin(
+    side: PlacementSide,
+    align: PlacementAlign,
+    direction: Direction,
+    side_offset: f32,
+    shift_x: f32,
+    shift_y: f32,
+    cross_axis_shift_enabled: bool,
+    has_arrow: bool,
+    arrow_offset: Option<f32>,
+    arrow_size: f32,
+    anchor_center_y_minus_y: f32,
+) -> String {
+    let physical = side.resolve_physical(direction);
+    let is_vertical = matches!(physical, PlacementSide::Top | PlacementSide::Bottom);
+    let is_rtl = direction == Direction::Rtl;
+
+    let shift_along_cross = if is_vertical { shift_x } else { shift_y };
+    let cross_origin =
+        if !has_arrow && align != PlacementAlign::Center && shift_along_cross.abs() <= 1.0 {
+            if (align == PlacementAlign::Start) == (is_vertical && is_rtl) {
+                String::from("100%")
+            } else {
+                String::from("0%")
+            }
+        } else {
+            let offset = arrow_offset.unwrap_or(0.0);
+            format!("{}px", offset + arrow_size / 2.0)
+        };
+
+    let mut side_origin = if matches!(physical, PlacementSide::Top | PlacementSide::Left) {
+        format!("calc(100% + {}px)", side_offset)
+    } else {
+        format!("{}px", -side_offset)
+    };
+    if cross_axis_shift_enabled && is_vertical && shift_y.abs() > side_offset {
+        side_origin = format!("{}px", anchor_center_y_minus_y);
+    }
+
+    if is_vertical {
+        format!("{cross_origin} {side_origin}")
+    } else {
+        format!("{side_origin} {cross_origin}")
+    }
+}
+
 /// Computes outer `<span>` edge-anchor positioning and rotation styles for floating
 /// overlay arrows across all four placement sides.
 ///
@@ -1182,7 +1620,8 @@ pub fn compute_arrow_wrapper_style(
     arrow_pos: Option<(Option<f32>, Option<f32>)>,
     hidden: bool,
 ) -> String {
-    let base_side = side.opposite().as_str();
+    let physical = side.resolve_physical(Direction::Ltr);
+    let base_side = physical.opposite().as_str();
     let (arrow_x, arrow_y) = arrow_pos.unwrap_or((None, None));
     let mut style = String::from("position: absolute;");
     if let Some(x) = arrow_x {
@@ -1192,7 +1631,7 @@ pub fn compute_arrow_wrapper_style(
         style.push_str(&format!(" top: {y}px;"));
     }
     style.push_str(&format!(" {base_side}: 0;"));
-    match side {
+    match physical {
         PlacementSide::Top => {
             style.push_str(" transform: translateY(100%);");
         }
@@ -1209,6 +1648,7 @@ pub fn compute_arrow_wrapper_style(
                 " transform-origin: 100% 0; transform: translateY(50%) rotate(-90deg) translateX(50%);",
             );
         }
+        PlacementSide::InlineStart | PlacementSide::InlineEnd => unreachable!(),
     }
     if hidden {
         style.push_str(" visibility: hidden;");
@@ -1338,6 +1778,290 @@ mod tests {
         assert_eq!(
             with_false,
             "position: absolute; left: 12px; bottom: 0; transform: translateY(100%);"
+        );
+    }
+
+    #[test]
+    fn logical_placement_sides_resolve_symmetrically_in_ltr_and_rtl() {
+        assert_eq!(PlacementSide::InlineStart.as_str(), "inline-start");
+        assert_eq!(PlacementSide::InlineEnd.as_str(), "inline-end");
+        assert_eq!(PlacementSide::InlineStart.opposite(), PlacementSide::InlineEnd);
+        assert_eq!(PlacementSide::InlineEnd.opposite(), PlacementSide::InlineStart);
+
+        // LTR: InlineStart -> Left, InlineEnd -> Right
+        assert_eq!(
+            PlacementSide::InlineStart.resolve_physical(Direction::Ltr),
+            PlacementSide::Left
+        );
+        assert_eq!(
+            PlacementSide::InlineEnd.resolve_physical(Direction::Ltr),
+            PlacementSide::Right
+        );
+
+        // RTL: InlineStart -> Right, InlineEnd -> Left
+        assert_eq!(
+            PlacementSide::InlineStart.resolve_physical(Direction::Rtl),
+            PlacementSide::Right
+        );
+        assert_eq!(
+            PlacementSide::InlineEnd.resolve_physical(Direction::Rtl),
+            PlacementSide::Left
+        );
+
+        // Physical sides remain unchanged in both directions
+        for side in [
+            PlacementSide::Top,
+            PlacementSide::Right,
+            PlacementSide::Bottom,
+            PlacementSide::Left,
+        ] {
+            assert_eq!(side.resolve_physical(Direction::Ltr), side);
+            assert_eq!(side.resolve_physical(Direction::Rtl), side);
+        }
+
+        // Round-trip projection back to logical side when logical was requested
+        assert_eq!(
+            PlacementSide::Left.to_logical(PlacementSide::InlineStart, Direction::Ltr),
+            PlacementSide::InlineStart
+        );
+        assert_eq!(
+            PlacementSide::Right.to_logical(PlacementSide::InlineStart, Direction::Rtl),
+            PlacementSide::InlineStart
+        );
+        assert_eq!(
+            PlacementSide::Right.to_logical(PlacementSide::InlineEnd, Direction::Ltr),
+            PlacementSide::InlineEnd
+        );
+        assert_eq!(
+            PlacementSide::Left.to_logical(PlacementSide::InlineEnd, Direction::Rtl),
+            PlacementSide::InlineEnd
+        );
+        assert_eq!(
+            PlacementSide::Left.to_logical(PlacementSide::Left, Direction::Rtl),
+            PlacementSide::Left
+        );
+    }
+
+    #[test]
+    fn inset_adaptive_origin_emits_left_top_for_bottom_right_and_right_bottom_for_top_left_without_translate() {
+        let viewport = Size::new(1000.0, 800.0);
+        let floating = Size::new(200.0, 100.0);
+        let geom = GeometryVars::new("overlay", 120.0, 240.0, 0.0, 0.0, 800.0, 500.0, 80.0, 32.0, 200.0, 100.0);
+
+        // Bottom -> left + top, no transform: translate
+        let (mode, ix, iy) = compute_adaptive_origin_inset(
+            PlacementSide::Bottom,
+            Direction::Ltr,
+            120.0,
+            240.0,
+            floating,
+            viewport,
+        );
+        let bottom_placement = FloatingPlacement::new(
+            PlacementSide::Bottom,
+            PlacementAlign::Start,
+            geom.clone(),
+            FloatingArrowPosition::default(),
+            false,
+        )
+        .with_position_method(FloatingPositionMethod::Absolute)
+        .with_style_mode(mode)
+        .with_inset_coords(ix, iy);
+        let bottom_style = FloatingReadiness::Ready.position_style(Some(&bottom_placement));
+        assert!(bottom_style.contains("position: absolute;"));
+        assert!(bottom_style.contains("left: 120px; top: 240px;"));
+        assert!(!bottom_style.contains("transform: translate"));
+
+        // Right -> left + top, no transform: translate
+        let (mode, ix, iy) = compute_adaptive_origin_inset(
+            PlacementSide::Right,
+            Direction::Ltr,
+            120.0,
+            240.0,
+            floating,
+            viewport,
+        );
+        let right_placement = FloatingPlacement::new(
+            PlacementSide::Right,
+            PlacementAlign::Start,
+            geom.clone(),
+            FloatingArrowPosition::default(),
+            false,
+        )
+        .with_position_method(FloatingPositionMethod::Absolute)
+        .with_style_mode(mode)
+        .with_inset_coords(ix, iy);
+        let right_style = FloatingReadiness::Ready.position_style(Some(&right_placement));
+        assert!(right_style.contains("left: 120px; top: 240px;"));
+        assert!(!right_style.contains("transform: translate"));
+
+        // Top -> left + bottom (= 800 - (240 + 100) = 460), no transform: translate
+        let (mode, ix, iy) = compute_adaptive_origin_inset(
+            PlacementSide::Top,
+            Direction::Ltr,
+            120.0,
+            240.0,
+            floating,
+            viewport,
+        );
+        let top_placement = FloatingPlacement::new(
+            PlacementSide::Top,
+            PlacementAlign::Start,
+            geom.clone(),
+            FloatingArrowPosition::default(),
+            false,
+        )
+        .with_position_method(FloatingPositionMethod::Absolute)
+        .with_style_mode(mode)
+        .with_inset_coords(ix, iy);
+        let top_style = FloatingReadiness::Ready.position_style(Some(&top_placement));
+        assert!(top_style.contains("left: 120px; bottom: 460px;"));
+        assert!(!top_style.contains("transform: translate"));
+
+        // Left -> right (= 1000 - (120 + 200) = 680) + top, no transform: translate
+        let (mode, ix, iy) = compute_adaptive_origin_inset(
+            PlacementSide::Left,
+            Direction::Ltr,
+            120.0,
+            240.0,
+            floating,
+            viewport,
+        );
+        let left_placement = FloatingPlacement::new(
+            PlacementSide::Left,
+            PlacementAlign::Start,
+            geom,
+            FloatingArrowPosition::default(),
+            false,
+        )
+        .with_position_method(FloatingPositionMethod::Absolute)
+        .with_style_mode(mode)
+        .with_inset_coords(ix, iy);
+        let left_style = FloatingReadiness::Ready.position_style(Some(&left_placement));
+        assert!(left_style.contains("right: 680px; top: 240px;"));
+        assert!(!left_style.contains("transform: translate"));
+    }
+
+    #[test]
+    fn transform_translate_preserves_legacy_position_style_exactly() {
+        let geom = GeometryVars::new("popover", 42.0, 96.0, 10.0, 0.0, 400.0, 300.0, 80.0, 32.0, 160.0, 80.0);
+        let placement = FloatingPlacement::new(
+            PlacementSide::Bottom,
+            PlacementAlign::Start,
+            geom,
+            FloatingArrowPosition::default(),
+            false,
+        );
+        assert_eq!(
+            FloatingReadiness::Ready.position_style(Some(&placement)),
+            "position: fixed; left: 0px; top: 0px; transform: translate(42px, 96px); visibility: visible; pointer-events: auto;"
+        );
+    }
+
+    #[test]
+    fn unprefixed_css_vars_seed_100vw_100vh_and_format_measured_values() {
+        assert_eq!(
+            format_unprefixed_floating_css_vars(None),
+            "--available-width: 100vw; --available-height: 100vh;"
+        );
+
+        let geom = GeometryVars::new("overlay", 10.0, 20.0, 0.0, 0.0, 640.0, 420.0, 120.0, 36.0, 300.0, 200.0)
+            .with_transform_origin_css("0% -8px");
+        let formatted = format_unprefixed_floating_css_vars(Some(&geom));
+        assert_eq!(
+            formatted,
+            "--available-width: 640px; --available-height: 420px; --anchor-width: 120px; --anchor-height: 36px; --transform-origin: 0% -8px;"
+        );
+        // Legacy compatibility alias format remains numeric px
+        assert_eq!(geom.transform_origin_css_value(), "0px 0px");
+    }
+
+    #[test]
+    fn floating_transform_origin_handles_aligned_rtl_shifted_and_arrow_cases() {
+        // Arrowless bottom-start in LTR, unshifted -> "0% -8px"
+        assert_eq!(
+            compute_floating_transform_origin(
+                PlacementSide::Bottom,
+                PlacementAlign::Start,
+                Direction::Ltr,
+                8.0,
+                0.0,
+                0.0,
+                false,
+                false,
+                None,
+                0.0,
+                0.0,
+            ),
+            "0% -8px"
+        );
+        // Arrowless bottom-start in RTL, unshifted -> "100% -8px"
+        assert_eq!(
+            compute_floating_transform_origin(
+                PlacementSide::Bottom,
+                PlacementAlign::Start,
+                Direction::Rtl,
+                8.0,
+                0.0,
+                0.0,
+                false,
+                false,
+                None,
+                0.0,
+                0.0,
+            ),
+            "100% -8px"
+        );
+        // Arrowless top-end in LTR, unshifted -> "100% calc(100% + 6px)"
+        assert_eq!(
+            compute_floating_transform_origin(
+                PlacementSide::Top,
+                PlacementAlign::End,
+                Direction::Ltr,
+                6.0,
+                0.0,
+                0.0,
+                false,
+                false,
+                None,
+                0.0,
+                0.0,
+            ),
+            "100% calc(100% + 6px)"
+        );
+        // With arrow on bottom side -> arrow_offset + arrow_size / 2
+        assert_eq!(
+            compute_floating_transform_origin(
+                PlacementSide::Bottom,
+                PlacementAlign::Start,
+                Direction::Ltr,
+                8.0,
+                0.0,
+                0.0,
+                false,
+                true,
+                Some(36.0),
+                12.0,
+                0.0,
+            ),
+            "42px -8px"
+        );
+        // Shifted beyond 1px on bottom-start -> uses arrow/center offset instead of 0%
+        assert_eq!(
+            compute_floating_transform_origin(
+                PlacementSide::Bottom,
+                PlacementAlign::Start,
+                Direction::Ltr,
+                8.0,
+                -24.0,
+                0.0,
+                false,
+                false,
+                Some(50.0),
+                0.0,
+                0.0,
+            ),
+            "50px -8px"
         );
     }
 }

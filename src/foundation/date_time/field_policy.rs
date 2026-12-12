@@ -1316,8 +1316,10 @@ mod tests {
 
     #[test]
     fn date_range_policy_enforces_range_order_and_endpoint_isolation() {
-        assert!(DateFieldPolicy::ENFORCE_RANGE_ORDER);
-        assert!(DateFieldPolicy::SUPPORTS_UNAVAILABLE);
+        const {
+            assert!(DateFieldPolicy::ENFORCE_RANGE_ORDER);
+            assert!(DateFieldPolicy::SUPPORTS_UNAVAILABLE);
+        }
 
         // Inverted date range invalidates both endpoints with RangeOrder.
         let inverted = DateValueRange::new(Some(d(2026, 4, 20)), Some(d(2026, 4, 10)));
@@ -1355,8 +1357,10 @@ mod tests {
 
     #[test]
     fn time_range_policy_allows_overnight_ranges_and_isolates_min_max() {
-        assert!(!TimeFieldPolicy::ENFORCE_RANGE_ORDER);
-        assert!(!TimeFieldPolicy::SUPPORTS_UNAVAILABLE);
+        const {
+            assert!(!TimeFieldPolicy::ENFORCE_RANGE_ORDER);
+            assert!(!TimeFieldPolicy::SUPPORTS_UNAVAILABLE);
+        }
 
         // Overnight 20:00..05:00 is valid by default.
         let overnight = TimeRange::new(Some(t(20, 0)), Some(t(5, 0)));

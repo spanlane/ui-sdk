@@ -855,13 +855,13 @@ mod tests {
             }
         );
         // Controlled mode does NOT mutate owned value prematurely.
-        assert_eq!(*gate.value(), false);
+        assert!(!*gate.value());
 
         // Parent echoes `true` back on next render; attribution recovers Agent source.
         let attributed = gate.sync_controlled(true).expect("attributed round-trip");
         assert_eq!(attributed.source, ChangeSource::Agent);
         assert_eq!(attributed.reason, ChangeReason::Open);
-        assert_eq!(*gate.value(), true);
+        assert!(*gate.value());
         assert!(gate.pending_controlled().is_none());
     }
 
@@ -1002,7 +1002,7 @@ mod tests {
             uncontrolled.finish_ask(copied, true, &ctx),
             CommitDecision::Superseded
         );
-        assert_eq!(*uncontrolled.value(), true);
+        assert!(*uncontrolled.value());
 
         // Controlled pending followed by duplicate finish_ask preserves pending_controlled_for.
         let mut controlled = TransitionGate::new_controlled(false);
@@ -1128,7 +1128,7 @@ mod tests {
                 source: ChangeSource::Agent,
             })
         );
-        assert_eq!(*gate.value(), true);
+        assert!(*gate.value());
         assert!(!gate.is_in_flight());
 
         // Outer finish_ask observes the bumped epoch and returns Superseded without
@@ -1190,7 +1190,7 @@ mod tests {
             flicker.sync_controlled_outcome(false),
             ControlledSync::ExternalUpdate
         );
-        assert_eq!(*flicker.value(), false);
+        assert!(!*flicker.value());
         assert!(flicker.pending_controlled_for(tok4).is_none());
     }
 

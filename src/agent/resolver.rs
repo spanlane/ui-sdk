@@ -598,8 +598,8 @@ fn entry_whole_word_label_or_row(entry: &ComponentEntry, needle: &[String]) -> b
             return true;
         }
         let mut combined_rl = Vec::with_capacity(row_words.len() + label_words.len());
-        combined_rl.extend(row_words.into_iter());
-        combined_rl.extend(label_words.into_iter());
+        combined_rl.extend(row_words);
+        combined_rl.extend(label_words);
         if contains_whole_words(&combined_rl, needle) {
             return true;
         }

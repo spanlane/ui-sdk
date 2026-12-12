@@ -10,12 +10,20 @@ use crate::{
 };
 
 use super::{
+    AXIS_LOCK_BIAS, AXIS_LOCK_SLOP, DRAWER_CONTENT_DATA_ATTR, DRAWER_CSS_VAR_FRONTMOST_HEIGHT,
+    DRAWER_CSS_VAR_HEIGHT, DRAWER_CSS_VAR_NESTED_DRAWERS, DRAWER_CSS_VAR_SNAP_POINT_OFFSET,
+    DRAWER_CSS_VAR_SWIPE_MOVEMENT_X, DRAWER_CSS_VAR_SWIPE_MOVEMENT_Y,
+    DRAWER_CSS_VAR_SWIPE_PROGRESS, DRAWER_CSS_VAR_SWIPE_STRENGTH, DrawerCloseFocusPolicy,
     DrawerDef, DrawerDirection, DrawerDragPhysics, DrawerDragReleaseInput, DrawerHandleAction,
-    DrawerHandleKeyIntent, DrawerMode, DrawerOpenChangeReason, DrawerOutletAttributes,
-    DrawerReleaseDecision, DrawerSnapContext, DrawerSnapPoint, DrawerSnapPointChangeReason,
-    DrawerState, DrawerVelocityTracker, choose_snap_target, evaluate_drag_release, find_snap_index,
-    is_snap_at_or_below, resolve_snap_points, rubber_band, rubber_band_dampen, rubber_band_inverse,
-    rubber_band_slope, step_snap_index,
+    DrawerHandleKeyIntent, DrawerMode, DrawerOpenChangeReason, DrawerOpenFocusPolicy,
+    DrawerOutletAttributes, DrawerPart, DrawerReleaseDecision, DrawerSnapContext, DrawerSnapPoint,
+    DrawerSnapPointChangeReason, DrawerState, DrawerSwipeDirection, DrawerVelocityTracker,
+    REVERSE_CANCEL_THRESHOLD, choose_snap_target, compute_snap_swipe_progress,
+    compute_swipe_progress, compute_swipe_release_strength, evaluate_drag_release,
+    find_snap_index, get_snap_point_swipe_movement, is_at_dismiss_edge, is_snap_at_or_below,
+    resolve_snap_points, rubber_band, rubber_band_dampen, rubber_band_inverse, rubber_band_slope,
+    should_skip_popup_height_update, should_yield_cross_axis,
+    should_yield_cross_axis_for_direction, step_snap_index,
 };
 
 #[test]
@@ -803,4 +811,395 @@ fn drawer_state_modal_above_handle_keys_and_aria_attributes() {
     assert!(!state.is_dragging());
     assert!(state.set_open(false, DrawerOpenChangeReason::CloseButton));
     assert_eq!(state.content().data_state(), &DataState::Closed);
+}
+
+#[test]
+fn drawer_parts_swipe_direction_mode_and_focus_policies() {
+    let parts = DrawerState::parts();
+    assert!(parts.contains(&DrawerPart::Provider));
+    assert!(parts.contains(&DrawerPart::Backdrop));
+    assert!(parts.contains(&DrawerPart::Overlay));
+    assert!(parts.contains(&DrawerPart::Viewport));
+    assert!(parts.contains(&DrawerPart::Popup));
+    assert!(parts.contains(&DrawerPart::SwipeHandle));
+    assert!(parts.contains(&DrawerPart::Indent));
+    assert!(parts.contains(&DrawerPart::IndentBackground));
+    assert_eq!(DrawerPart::SwipeHandle.as_str(), "swipe-handle");
+    assert_eq!(DrawerPart::IndentBackground.as_str(), "indent-background");
+
+    // Lossless DrawerDirection <-> DrawerSwipeDirection conversions and axis strings.
+    let pairs = [
+        (DrawerDirection::Bottom, DrawerSwipeDirection::Down, "down", "y"),
+        (DrawerDirection::Top, DrawerSwipeDirection::Up, "up", "y"),
+        (DrawerDirection::Left, DrawerSwipeDirection::Left, "left", "x"),
+        (DrawerDirection::Right, DrawerSwipeDirection::Right, "right", "x"),
+    ];
+    for (dir, swipe, dir_str, axis_str) in pairs {
+        assert_eq!(DrawerSwipeDirection::from(dir), swipe);
+        assert_eq!(DrawerDirection::from(swipe), dir);
+        assert_eq!(swipe.swipe_direction_str(), dir_str);
+        assert_eq!(swipe.swipe_axis_str(), axis_str);
+        assert_eq!(dir.swipe_direction_str(), dir_str);
+        assert_eq!(dir.swipe_axis_str(), axis_str);
+    }
+
+    assert_eq!(DrawerMode::from(true), DrawerMode::Modal);
+    assert_eq!(DrawerMode::from(false), DrawerMode::NonModal);
+    assert_eq!(DrawerOpenFocusPolicy::default(), DrawerOpenFocusPolicy::Popup);
+    assert_eq!(DrawerCloseFocusPolicy::default(), DrawerCloseFocusPolicy::Trigger);
+    assert_ne!(
+        DrawerOpenChangeReason::FocusOut,
+        DrawerOpenChangeReason::CloseWatcher
+    );
+}
+
+#[test]
+fn non_snap_drawer_is_never_expanded() {
+    let mut state = DrawerState::new(ScopeHandle::root("drawer"), DrawerDef::new(), true);
+    assert!(!state.has_snap_points());
+    assert!(!state.is_expanded());
+    assert_eq!(state.popup().data_expanded(), None);
+    assert_eq!(state.content().data_expanded(), None);
+    assert_eq!(state.swipe_handle(false).data_expanded(), None);
+
+    state.resolve_snaps(DrawerSnapContext::new(1000.0, 600.0));
+    assert!(!state.is_expanded());
+    assert_eq!(state.popup().data_expanded(), None);
+
+    // Multi-snap vertical drawer is expanded strictly at its maximum snap point.
+    let snap_def = DrawerDef::new()
+        .with_snap_points(vec![
+            DrawerSnapPoint::Fraction(0.5),
+            DrawerSnapPoint::Fraction(1.0),
+        ])
+        .with_default_snap_point(Some(DrawerSnapPoint::Fraction(0.5)));
+    let mut snap_state = DrawerState::new(ScopeHandle::root("snap-drawer"), snap_def, true);
+    snap_state.resolve_snaps(DrawerSnapContext::new(1000.0, 900.0));
+    assert!(snap_state.has_snap_points());
+    assert!(!snap_state.is_expanded());
+    assert_eq!(snap_state.popup().data_expanded(), None);
+
+    snap_state.set_snap_point(
+        DrawerSnapPoint::Fraction(1.0),
+        DrawerSnapPointChangeReason::Imperative,
+    );
+    assert!(snap_state.is_expanded());
+    assert_eq!(snap_state.popup().data_expanded(), Some(""));
+}
+
+#[test]
+fn trap_focus_mode_and_disable_pointer_dismissal_policies() {
+    // TrapFocus traps focus without locking scroll or making outside pointer-inert.
+    let trap_def = DrawerDef::new().with_mode(DrawerMode::TrapFocus);
+    let trap_state = DrawerState::new(ScopeHandle::root("trap-drawer"), trap_def, true);
+    assert!(trap_state.focus_scope().traps_focus());
+    assert!(!trap_state.locks_scroll());
+    assert!(!trap_state.is_pointer_inert());
+    assert!(!trap_state.is_modal_layer());
+    assert!(!trap_state.dismiss_layer().is_modal());
+
+    // Modal locks scroll and pointer-inert, and traps focus.
+    let modal_state = DrawerState::new(ScopeHandle::root("modal-drawer"), DrawerDef::new(), true);
+    assert!(modal_state.focus_scope().traps_focus());
+    assert!(modal_state.locks_scroll());
+    assert!(modal_state.is_pointer_inert());
+    assert!(modal_state.is_modal_layer());
+
+    // disable_pointer_dismissal blocks OutsidePress and FocusOut while permitting EscapeKey and Swipe.
+    let no_ptr_def = DrawerDef::new()
+        .with_mode(DrawerMode::NonModal)
+        .with_disable_pointer_dismissal(true);
+    let mut state = DrawerState::new(ScopeHandle::root("no-ptr-drawer"), no_ptr_def, true);
+    let stack = vec![state.relationships().content_id().into()];
+    assert!(!state.dismiss_layer().should_dismiss_outside_pointer(None, &stack));
+    assert!(!state.dismiss_layer().should_dismiss_outside_focus(None, &stack));
+    assert!(state.dismiss_layer().should_dismiss_escape(&stack));
+
+    assert!(!state.set_open(false, DrawerOpenChangeReason::OutsidePress));
+    assert!(!state.set_open(false, DrawerOpenChangeReason::FocusOut));
+    assert!(state.is_open());
+
+    assert!(state.set_open(false, DrawerOpenChangeReason::EscapeKey));
+    assert!(!state.is_open());
+
+    assert!(state.set_open(true, DrawerOpenChangeReason::Trigger));
+    assert!(state.set_open(false, DrawerOpenChangeReason::Swipe));
+    assert!(!state.is_open());
+}
+
+#[test]
+fn snap_to_sequential_points_advances_at_most_one_adjacent_stop() {
+    let ctx = DrawerSnapContext::new(1000.0, 900.0);
+    let def = DrawerDef::new()
+        .with_snap_points(vec![
+            DrawerSnapPoint::Fraction(0.25),
+            DrawerSnapPoint::Fraction(0.5),
+            DrawerSnapPoint::Fraction(0.9),
+        ])
+        .with_default_snap_point(Some(DrawerSnapPoint::Fraction(0.9)))
+        .with_snap_to_sequential_points(true);
+
+    let mut state = DrawerState::new(ScopeHandle::root("seq-drawer"), def, true);
+    state.resolve_snaps(ctx);
+    assert_eq!(state.active_snap_index(), Some(2));
+
+    // High flick velocity (3.0 px/ms) from snap 2 must stop at snap 1 (not dismiss).
+    assert!(state.start_drag());
+    state.update_drag(40.0);
+    let first = state.end_drag(3.0);
+    assert_eq!(
+        first,
+        DrawerReleaseDecision::SnapTo {
+            index: 1,
+            point: DrawerSnapPoint::Fraction(0.5),
+        }
+    );
+    assert!(state.is_open());
+    assert_eq!(state.active_snap_index(), Some(1));
+
+    // Next high flick from snap 1 must stop at snap 0 (not dismiss).
+    assert!(state.start_drag());
+    state.update_drag(40.0);
+    let second = state.end_drag(3.0);
+    assert_eq!(
+        second,
+        DrawerReleaseDecision::SnapTo {
+            index: 0,
+            point: DrawerSnapPoint::Fraction(0.25),
+        }
+    );
+    assert!(state.is_open());
+    assert_eq!(state.active_snap_index(), Some(0));
+
+    // Flick from snap 0 now dismisses.
+    assert!(state.start_drag());
+    state.update_drag(40.0);
+    let third = state.end_drag(3.0);
+    assert_eq!(third, DrawerReleaseDecision::Dismiss);
+    assert!(!state.is_open());
+}
+
+#[test]
+fn horizontal_drawer_ignores_configured_snap_points() {
+    let ctx = DrawerSnapContext::new(1000.0, 800.0);
+    for swipe_dir in [DrawerSwipeDirection::Left, DrawerSwipeDirection::Right] {
+        let def = DrawerDef::new()
+            .with_swipe_direction(swipe_dir)
+            .with_snap_points(vec![
+                DrawerSnapPoint::Fraction(0.3),
+                DrawerSnapPoint::Fraction(0.6),
+                DrawerSnapPoint::Fraction(0.9),
+            ])
+            .with_default_snap_point(Some(DrawerSnapPoint::Fraction(0.6)));
+        let mut state = DrawerState::new(ScopeHandle::root("horiz-drawer"), def, true);
+        assert!(!state.has_snap_points());
+        assert!(state.effective_snap_points().is_empty());
+        assert!(state.resolve_snaps(ctx).is_empty());
+        assert!(state.resolved_snap_points().is_empty());
+        assert_eq!(state.active_snap_point(), None);
+        assert!(!state.is_expanded());
+        assert!(!state.can_expand());
+        assert!(!state.can_collapse());
+        assert_eq!(state.popup().data_snap_points(), None);
+        assert_eq!(state.backdrop().data_snap_points(), None);
+        assert_eq!(
+            state.step_handle(
+                DrawerHandleAction::Expand,
+                DrawerSnapPointChangeReason::HandlePress,
+            ),
+            None
+        );
+    }
+}
+
+#[test]
+fn swipe_progress_release_strength_damping_and_height_skip_math() {
+    assert_eq!(compute_swipe_progress(0.0, 400.0), 0.0);
+    assert!((compute_swipe_progress(200.0, 400.0) - 0.5).abs() < 1e-6);
+    assert_eq!(compute_swipe_progress(400.0, 400.0), 1.0);
+    assert_eq!(compute_swipe_progress(600.0, 400.0), 1.0);
+    assert_eq!(compute_swipe_progress(-50.0, 400.0), 0.0);
+    assert_eq!(compute_swipe_progress(f64::NAN, 400.0), 0.0);
+
+    // Multi-snap resting progress interpolation across top two stops (500 and 900 on 900px popup).
+    let resolved = resolve_snap_points(
+        &[
+            DrawerSnapPoint::Fraction(0.25),
+            DrawerSnapPoint::Fraction(0.5),
+            DrawerSnapPoint::Fraction(0.9),
+        ],
+        DrawerSnapContext::new(1000.0, 900.0),
+    );
+    // min_offset = 0 (at 900), next_offset = 400 (at 500), range = 400.
+    assert_eq!(compute_snap_swipe_progress(&resolved, 900.0, 0.0, 0.0), Some(0.0));
+    assert_eq!(compute_snap_swipe_progress(&resolved, 900.0, 200.0, 0.0), Some(0.5));
+    assert_eq!(compute_snap_swipe_progress(&resolved, 900.0, 400.0, 0.0), Some(1.0));
+
+    // compute_swipe_release_strength stays strictly within [0.1, 1.0].
+    for rem in [0.0, 10.0, 100.0, 300.0, 2000.0, f64::NAN] {
+        for vel in [0.0, 0.1, 0.5, 1.5, 4.0, 20.0, f64::NAN] {
+            let s = compute_swipe_release_strength(rem, vel);
+            assert!(
+                (0.1..=1.0).contains(&s),
+                "strength {s} out of [0.1, 1.0] for rem={rem}, vel={vel}"
+            );
+        }
+    }
+    // Exact check: rem=200, v=1.0 -> duration=200ms -> 200/400 = 0.5.
+    assert!((compute_swipe_release_strength(200.0, 1.0) - 0.5).abs() < 1e-6);
+
+    // sqrt overshoot damping.
+    assert_eq!(get_snap_point_swipe_movement(100.0, 50.0), 50.0);
+    assert_eq!(get_snap_point_swipe_movement(100.0, -100.0), -100.0);
+    // base_offset=10, movement=-19 => next_offset=-9 => -sqrt(9) - 10 = -13.
+    assert!((get_snap_point_swipe_movement(10.0, -19.0) - (-13.0)).abs() < 1e-6);
+    assert_eq!(REVERSE_CANCEL_THRESHOLD, 10.0);
+
+    // Height-stretch loop prevention.
+    assert!(!should_skip_popup_height_update(true, 500.0, 0.0, 400.0));
+    assert!(should_skip_popup_height_update(true, 300.0, 400.0, 400.0));
+    assert!(should_skip_popup_height_update(false, 500.0, 400.0, 450.0));
+    assert!(!should_skip_popup_height_update(false, 500.0, 400.0, 380.0));
+    assert!(!should_skip_popup_height_update(false, 350.0, 400.0, 450.0));
+}
+
+#[test]
+fn cross_axis_yield_and_dismiss_edge_checks() {
+    assert_eq!(AXIS_LOCK_SLOP, 6.0);
+    assert_eq!(AXIS_LOCK_BIAS, 2.0);
+
+    // Yields strictly when abs_cross >= 6.0 && abs_cross > abs_drawer + 2.0.
+    assert!(should_yield_cross_axis(6.0, 3.0, 6.0, 2.0));
+    assert!(should_yield_cross_axis(-10.0, -4.0, 6.0, 2.0));
+    assert!(!should_yield_cross_axis(5.9, 0.0, 6.0, 2.0));
+    assert!(!should_yield_cross_axis(7.0, 5.0, 6.0, 2.0));
+    assert!(!should_yield_cross_axis(2.0, 12.0, 6.0, 2.0));
+
+    // Horizontal drawer flips cross/drawer axes.
+    assert!(should_yield_cross_axis_for_direction(
+        2.0,
+        10.0,
+        DrawerSwipeDirection::Right,
+        6.0,
+        2.0
+    ));
+    assert!(!should_yield_cross_axis_for_direction(
+        10.0,
+        2.0,
+        DrawerSwipeDirection::Right,
+        6.0,
+        2.0
+    ));
+
+    // Dismiss edge checks for all 4 directions.
+    assert!(is_at_dismiss_edge(0.0, 200.0, DrawerSwipeDirection::Down));
+    assert!(!is_at_dismiss_edge(1.0, 200.0, DrawerSwipeDirection::Down));
+
+    assert!(is_at_dismiss_edge(200.0, 200.0, DrawerSwipeDirection::Up));
+    assert!(!is_at_dismiss_edge(199.0, 200.0, DrawerSwipeDirection::Up));
+
+    assert!(is_at_dismiss_edge(0.0, 200.0, DrawerSwipeDirection::Right));
+    assert!(!is_at_dismiss_edge(1.0, 200.0, DrawerSwipeDirection::Right));
+
+    assert!(is_at_dismiss_edge(200.0, 200.0, DrawerSwipeDirection::Left));
+    assert!(!is_at_dismiss_edge(199.0, 200.0, DrawerSwipeDirection::Left));
+}
+
+#[test]
+fn relationships_presence_only_attrs_and_css_vars() {
+    let def = DrawerDef::new()
+        .with_snap_points(vec![
+            DrawerSnapPoint::Fraction(0.5),
+            DrawerSnapPoint::Fraction(1.0),
+        ])
+        .with_default_snap_point(Some(DrawerSnapPoint::Fraction(1.0)))
+        .with_nested(true);
+    let mut state = DrawerState::new(ScopeHandle::root("drawer"), def, true);
+    state.set_nested_open_count(2);
+
+    let rel = state.relationships();
+    assert_eq!(rel.viewport_id(), rel.scope().qualify("viewport"));
+    assert_eq!(rel.popup_id(), rel.scope().qualify("popup"));
+    assert_eq!(rel.backdrop_id(), rel.scope().qualify("backdrop"));
+    assert_eq!(rel.swipe_handle_id(), rel.scope().qualify("swipe-handle"));
+    assert_eq!(rel.indent_id(), rel.scope().qualify("indent"));
+    assert_eq!(
+        rel.indent_background_id(),
+        rel.scope().qualify("indent-background")
+    );
+
+    let backdrop = state
+        .backdrop()
+        .with_starting_style(true)
+        .with_ending_style(false)
+        .with_swipe_dismiss(true)
+        .with_swipe_progress(0.4)
+        .with_swipe_strength(Some(0.5))
+        .with_drawer_height(Some(420.0));
+    assert_eq!(backdrop.data_open(), Some(""));
+    assert_eq!(backdrop.data_closed(), None);
+    assert_eq!(backdrop.data_starting_style(), Some(""));
+    assert_eq!(backdrop.data_ending_style(), None);
+    assert_eq!(backdrop.data_swipe_dismiss(), Some(""));
+    assert_eq!(backdrop.data_snap_points(), Some(""));
+    let backdrop_vars = backdrop.inline_style_vars();
+    assert!(backdrop_vars.iter().any(|(k, v)| *k == DRAWER_CSS_VAR_SWIPE_PROGRESS && v == "0.4"));
+    assert!(backdrop_vars.iter().any(|(k, v)| *k == DRAWER_CSS_VAR_SWIPE_STRENGTH && v == "0.5"));
+    assert!(backdrop_vars.iter().any(|(k, v)| *k == DRAWER_CSS_VAR_HEIGHT && v == "420px"));
+
+    let viewport = state.viewport();
+    assert_eq!(viewport.data_open(), Some(""));
+    assert_eq!(viewport.data_closed(), None);
+    assert_eq!(viewport.data_nested(), Some(""));
+    assert_eq!(viewport.data_modal(), Some(""));
+
+    let popup = state
+        .popup()
+        .with_nested_drawer_swiping(true)
+        .with_swipe_movement(0.0, 24.0)
+        .with_snap_point_offset(Some(120.0))
+        .with_swipe_progress(0.25)
+        .with_swipe_strength(Some(0.75))
+        .with_drawer_height(Some(500.0))
+        .with_frontmost_height(Some(460.0));
+    assert_eq!(popup.role(), "dialog");
+    assert_eq!(popup.tabindex(), -1);
+    assert_eq!(popup.data_open(), Some(""));
+    assert_eq!(popup.data_closed(), None);
+    assert_eq!(popup.data_swipe_direction(), "down");
+    assert_eq!(popup.data_swipe_axis(), "y");
+    assert_eq!(popup.data_expanded(), Some(""));
+    assert_eq!(popup.data_nested(), Some(""));
+    assert_eq!(popup.data_nested_drawer_open(), Some(""));
+    assert_eq!(popup.data_nested_drawer_swiping(), Some(""));
+    assert_eq!(popup.data_snap_points(), Some(""));
+    let popup_vars = popup.inline_style_vars();
+    assert!(popup_vars.iter().any(|(k, v)| *k == DRAWER_CSS_VAR_SWIPE_MOVEMENT_X && v == "0px"));
+    assert!(popup_vars.iter().any(|(k, v)| *k == DRAWER_CSS_VAR_SWIPE_MOVEMENT_Y && v == "24px"));
+    assert!(popup_vars.iter().any(|(k, v)| *k == DRAWER_CSS_VAR_SNAP_POINT_OFFSET && v == "120px"));
+    assert!(popup_vars.iter().any(|(k, v)| *k == DRAWER_CSS_VAR_SWIPE_PROGRESS && v == "0.25"));
+    assert!(popup_vars.iter().any(|(k, v)| *k == DRAWER_CSS_VAR_SWIPE_STRENGTH && v == "0.75"));
+    assert!(popup_vars.iter().any(|(k, v)| *k == DRAWER_CSS_VAR_HEIGHT && v == "500px"));
+    assert!(popup_vars.iter().any(|(k, v)| *k == DRAWER_CSS_VAR_FRONTMOST_HEIGHT && v == "460px"));
+    assert!(popup_vars.iter().any(|(k, v)| *k == DRAWER_CSS_VAR_NESTED_DRAWERS && v == "2"));
+
+    assert_eq!(DRAWER_CONTENT_DATA_ATTR, "data-drawer-content");
+    assert_eq!(state.content().data_drawer_content(), "");
+
+    let decorative_handle = state.swipe_handle(false);
+    assert_eq!(decorative_handle.aria_hidden(), Some("true"));
+    assert_eq!(decorative_handle.button_type(), None);
+    let interactive_handle = state.swipe_handle(true);
+    assert_eq!(interactive_handle.aria_hidden(), None);
+    assert_eq!(interactive_handle.button_type(), Some("button"));
+
+    let indent_active = state
+        .indent(true)
+        .with_swipe_progress(0.3)
+        .with_drawer_height(Some(400.0));
+    assert_eq!(indent_active.data_active(), Some(""));
+    assert_eq!(indent_active.data_inactive(), None);
+    let indent_bg_inactive = state.indent_background(false);
+    assert_eq!(indent_bg_inactive.data_active(), None);
+    assert_eq!(indent_bg_inactive.data_inactive(), Some(""));
 }

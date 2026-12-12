@@ -2,32 +2,42 @@ use alloc::{
     borrow::ToOwned,
     format,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
 
 use crate::foundation::{
-    overlay::{DismissLayer, Presence},
+    overlay::{DismissLayer, PlacementAlign, PlacementSide, Presence, Rect},
     roving_focus::{RovingFocusConfig, RovingModifiers, resolve_next_stop_in_registry},
-    shared::{CollectionRegistry, Direction, Orientation, ScopeHandle, data_disabled_attr},
+    shared::{
+        CollectionRegistry, Direction, Orientation, ScopeHandle, data_disabled_attr,
+        data_presence_attr,
+    },
     state::DataState,
 };
 
 use super::{
     attrs::{
-        NavigationMenuAriaOwnsAttributes, NavigationMenuContentAttributes,
-        NavigationMenuFocusProxyAttributes, NavigationMenuIndicatorAttributes,
-        NavigationMenuItemAttributes, NavigationMenuLinkAttributes, NavigationMenuListAttributes,
-        NavigationMenuListTrackAttributes, NavigationMenuRootAttributes,
+        NavigationMenuAriaOwnsAttributes, NavigationMenuArrowAttributes,
+        NavigationMenuBackdropAttributes, NavigationMenuContentAttributes,
+        NavigationMenuFocusProxyAttributes, NavigationMenuIconAttributes,
+        NavigationMenuIndicatorAttributes, NavigationMenuItemAttributes,
+        NavigationMenuLinkAttributes, NavigationMenuListAttributes,
+        NavigationMenuListTrackAttributes, NavigationMenuPopupAttributes,
+        NavigationMenuPositionerAttributes, NavigationMenuRootAttributes,
         NavigationMenuSubAttributes, NavigationMenuTriggerAttributes,
         NavigationMenuViewportAttributes,
     },
     relationships::NavigationMenuRelationships,
     types::{
-        NAVIGATION_MENU_CLOSE_GRACE_MS, NAVIGATION_MENU_DEFAULT_DELAY_MS,
-        NAVIGATION_MENU_DEFAULT_SKIP_DELAY_MS, NAVIGATION_MENU_PARTS, NavigationMenuActivationMode,
+        NAVIGATION_MENU_CLOSE_GRACE_MS, NAVIGATION_MENU_DEFAULT_CLOSE_DELAY_MS,
+        NAVIGATION_MENU_DEFAULT_DELAY_MS, NAVIGATION_MENU_DEFAULT_SKIP_DELAY_MS,
+        NAVIGATION_MENU_LINK_DEFAULT_CLOSE_ON_CLICK, NAVIGATION_MENU_PARTS,
+        NavigationMenuActivationDirection, NavigationMenuActivationMode,
         NavigationMenuFocusProxySide, NavigationMenuGeometryVars, NavigationMenuIndicatorPosition,
-        NavigationMenuIndicatorState, NavigationMenuMotion, NavigationMenuPart,
-        NavigationMenuViewportSize,
+        NavigationMenuIndicatorState, NavigationMenuMotion, NavigationMenuOpenChangeReason,
+        NavigationMenuPart, NavigationMenuPopupSize, NavigationMenuPopupSizeMode,
+        NavigationMenuTransitionStatus, NavigationMenuViewportSize, PATIENT_CLICK_THRESHOLD_MS,
     },
 };
 
@@ -72,6 +82,7 @@ pub struct NavigationMenuDef {
     delay_duration_ms: u64,
     skip_delay_duration_ms: u64,
     close_grace_ms: u64,
+    link_close_on_click: bool,
     aria_label: Option<String>,
     disable_toggle: bool,
     presence: Presence,
@@ -96,7 +107,8 @@ impl NavigationMenuDef {
             activation_mode: NavigationMenuActivationMode::Automatic,
             delay_duration_ms: NAVIGATION_MENU_DEFAULT_DELAY_MS,
             skip_delay_duration_ms: NAVIGATION_MENU_DEFAULT_SKIP_DELAY_MS,
-            close_grace_ms: NAVIGATION_MENU_CLOSE_GRACE_MS,
+            close_grace_ms: NAVIGATION_MENU_DEFAULT_CLOSE_DELAY_MS,
+            link_close_on_click: NAVIGATION_MENU_LINK_DEFAULT_CLOSE_ON_CLICK,
             aria_label: Some("Main".to_string()),
             disable_toggle: false,
             presence: Presence::new(false).with_retained_mount(true),
@@ -148,12 +160,24 @@ impl NavigationMenuDef {
         self.delay_duration_ms
     }
 
+    pub const fn delay_ms(&self) -> u64 {
+        self.delay_duration_ms
+    }
+
     pub const fn skip_delay_duration_ms(&self) -> u64 {
         self.skip_delay_duration_ms
     }
 
     pub const fn close_grace_ms(&self) -> u64 {
         self.close_grace_ms
+    }
+
+    pub const fn close_delay_ms(&self) -> u64 {
+        self.close_grace_ms
+    }
+
+    pub const fn link_close_on_click(&self) -> bool {
+        self.link_close_on_click
     }
 
     pub fn aria_label(&self) -> Option<&str> {
@@ -209,6 +233,11 @@ impl NavigationMenuDef {
         self
     }
 
+    pub const fn with_delay_ms(mut self, delay_ms: u64) -> Self {
+        self.delay_duration_ms = delay_ms;
+        self
+    }
+
     pub const fn with_skip_delay_duration_ms(mut self, skip_delay_duration_ms: u64) -> Self {
         self.skip_delay_duration_ms = skip_delay_duration_ms;
         self
@@ -216,6 +245,16 @@ impl NavigationMenuDef {
 
     pub const fn with_close_grace_ms(mut self, close_grace_ms: u64) -> Self {
         self.close_grace_ms = close_grace_ms;
+        self
+    }
+
+    pub const fn with_close_delay_ms(mut self, close_delay_ms: u64) -> Self {
+        self.close_grace_ms = close_delay_ms;
+        self
+    }
+
+    pub const fn with_link_close_on_click(mut self, close_on_click: bool) -> Self {
+        self.link_close_on_click = close_on_click;
         self
     }
 
@@ -310,21 +349,55 @@ impl NavigationMenuDef {
         content_id_override: Option<String>,
     ) -> NavigationMenuTriggerAttributes {
         let open = self.value == value;
-        let content_id =
-            content_id_override.unwrap_or_else(|| self.relationships.content_id(value));
+        self.trigger_attributes_with_pressed(
+            value,
+            disabled,
+            open,
+            id_override,
+            content_id_override,
+        )
+    }
+
+    pub fn trigger_attributes_with_pressed(
+        &self,
+        value: &str,
+        disabled: bool,
+        pressed: bool,
+        id_override: Option<String>,
+        controls_id_override: Option<String>,
+    ) -> NavigationMenuTriggerAttributes {
+        let open = self.value == value;
+        let controls_id =
+            controls_id_override.unwrap_or_else(|| self.relationships.content_id(value));
         NavigationMenuTriggerAttributes {
             id: id_override.unwrap_or_else(|| self.relationships.trigger_id(value)),
             r#type: "button",
             disabled,
             aria_expanded: if open { "true" } else { "false" },
-            aria_controls: open.then_some(content_id),
+            aria_controls: open.then_some(controls_id),
             data_state: if open {
                 DataState::Open
             } else {
                 DataState::Closed
             },
+            data_popup_open: data_presence_attr(open),
+            data_pressed: data_presence_attr(pressed),
             data_disabled: data_disabled_attr(disabled),
+            data_navigation_menu_trigger: "",
             data_value: value.to_string(),
+        }
+    }
+
+    pub fn icon_attributes(
+        &self,
+        value: &str,
+        id_override: Option<String>,
+    ) -> NavigationMenuIconAttributes {
+        let open = self.value == value;
+        NavigationMenuIconAttributes {
+            id: id_override.unwrap_or_else(|| self.relationships.icon_id(value)),
+            aria_hidden: "true",
+            data_popup_open: data_presence_attr(open),
         }
     }
 
@@ -375,8 +448,174 @@ impl NavigationMenuDef {
             } else {
                 DataState::Closed
             },
+            data_open: data_presence_attr(open),
+            data_closed: data_presence_attr(!open),
+            data_starting_style: None,
+            data_ending_style: None,
+            data_activation_direction: None,
             data_orientation: orientation_str(self.orientation),
             data_motion: motion.map(|m| m.as_str()),
+            inert: false,
+            style,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn content_attributes_with_transition(
+        &self,
+        value: &str,
+        open: bool,
+        mounted: bool,
+        focus_inside: bool,
+        transition_status: NavigationMenuTransitionStatus,
+        activation_direction: Option<NavigationMenuActivationDirection>,
+        motion: Option<NavigationMenuMotion>,
+        inline_mode: bool,
+        id_override: Option<String>,
+        trigger_id_override: Option<String>,
+        user_style: Option<&str>,
+    ) -> NavigationMenuContentAttributes {
+        let trigger_id =
+            trigger_id_override.unwrap_or_else(|| self.relationships.trigger_id(value));
+        let exiting = !open && mounted;
+        let base_style = if exiting {
+            if inline_mode && self.is_root_menu {
+                append_inline_style(
+                    Some("position: absolute; top: 0; left: 0; pointer-events: none;"),
+                    user_style.unwrap_or_default(),
+                )
+            } else {
+                append_inline_style(
+                    Some("position: absolute; top: 0; left: 0;"),
+                    user_style.unwrap_or_default(),
+                )
+            }
+        } else if inline_mode && !open && self.is_root_menu {
+            append_inline_style(user_style, "pointer-events: none;")
+        } else {
+            user_style.unwrap_or_default().to_string()
+        };
+        NavigationMenuContentAttributes {
+            id: id_override.unwrap_or_else(|| self.relationships.content_id(value)),
+            aria_labelledby: trigger_id,
+            data_state: if open {
+                DataState::Open
+            } else {
+                DataState::Closed
+            },
+            data_open: data_presence_attr(open),
+            data_closed: data_presence_attr(!open),
+            data_starting_style: transition_status.data_starting_style(),
+            data_ending_style: transition_status.data_ending_style(),
+            data_activation_direction: activation_direction.map(|d| d.as_str()),
+            data_orientation: orientation_str(self.orientation),
+            data_motion: motion.map(|m| m.as_str()),
+            inert: exiting && !focus_inside,
+            style: base_style,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn positioner_attributes(
+        &self,
+        open: bool,
+        mounted: bool,
+        side: PlacementSide,
+        align: PlacementAlign,
+        anchor_hidden: bool,
+        instant: bool,
+        id_override: Option<String>,
+        user_style: Option<&str>,
+    ) -> NavigationMenuPositionerAttributes {
+        NavigationMenuPositionerAttributes {
+            id: id_override.unwrap_or_else(|| self.relationships.positioner_id().to_owned()),
+            data_open: data_presence_attr(open),
+            data_closed: data_presence_attr(!open),
+            data_side: side.as_str(),
+            data_align: align.as_str(),
+            data_anchor_hidden: data_presence_attr(anchor_hidden),
+            data_instant: data_presence_attr(instant),
+            hidden: !mounted,
+            inert: !open,
+            style: user_style.unwrap_or_default().to_string(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn popup_attributes(
+        &self,
+        open: bool,
+        transition_status: NavigationMenuTransitionStatus,
+        reopened_from_exit: bool,
+        side: PlacementSide,
+        align: PlacementAlign,
+        anchor_hidden: bool,
+        id_override: Option<String>,
+        user_style: Option<&str>,
+    ) -> NavigationMenuPopupAttributes {
+        let origin_style = popup_origin_side_style(side, self.dir);
+        let style = append_inline_style(origin_style, user_style.unwrap_or_default());
+        let data_starting_style = if reopened_from_exit {
+            None
+        } else {
+            transition_status.data_starting_style()
+        };
+        NavigationMenuPopupAttributes {
+            id: id_override.unwrap_or_else(|| self.relationships.popup_id().to_owned()),
+            tabindex: -1,
+            data_open: data_presence_attr(open),
+            data_closed: data_presence_attr(!open),
+            data_starting_style,
+            data_ending_style: transition_status.data_ending_style(),
+            data_side: side.as_str(),
+            data_align: align.as_str(),
+            data_anchor_hidden: data_presence_attr(anchor_hidden),
+            style,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn arrow_attributes(
+        &self,
+        open: bool,
+        side: PlacementSide,
+        align: PlacementAlign,
+        uncentered: bool,
+        id_override: Option<String>,
+        user_style: Option<&str>,
+    ) -> NavigationMenuArrowAttributes {
+        NavigationMenuArrowAttributes {
+            id: id_override.unwrap_or_else(|| self.relationships.arrow_id().to_owned()),
+            aria_hidden: "true",
+            data_open: data_presence_attr(open),
+            data_closed: data_presence_attr(!open),
+            data_side: side.as_str(),
+            data_align: align.as_str(),
+            data_uncentered: data_presence_attr(uncentered),
+            style: user_style.unwrap_or_default().to_string(),
+        }
+    }
+
+    pub fn backdrop_attributes(
+        &self,
+        open: bool,
+        mounted: bool,
+        transition_status: NavigationMenuTransitionStatus,
+        id_override: Option<String>,
+        user_style: Option<&str>,
+    ) -> NavigationMenuBackdropAttributes {
+        let style = append_inline_style(
+            Some("user-select: none; -webkit-user-select: none;"),
+            user_style.unwrap_or_default(),
+        );
+        NavigationMenuBackdropAttributes {
+            id: id_override.unwrap_or_else(|| self.relationships.backdrop_id().to_owned()),
+            role: "presentation",
+            hidden: !mounted,
+            data_open: data_presence_attr(open),
+            data_closed: data_presence_attr(!open),
+            data_starting_style: transition_status.data_starting_style(),
+            data_ending_style: transition_status.data_ending_style(),
             style,
         }
     }
@@ -1028,4 +1267,266 @@ pub const fn should_dismiss_on_focus_outside(
     focus_came_from_menu: bool,
 ) -> bool {
     !focus_moved_into_menu && focus_came_from_menu
+}
+
+/// Computes physical `data-activation-direction` from consecutive trigger rects.
+///
+/// Uses physical coordinate deltas (`next.left` vs `prev.left` for horizontal;
+/// `next.top` vs `prev.top` for vertical) so RTL layouts produce accurate visual
+/// directions without double negation.
+pub fn compute_activation_direction(
+    orientation: Orientation,
+    prev_rect: Rect,
+    next_rect: Rect,
+) -> Option<NavigationMenuActivationDirection> {
+    match normalize_navigation_menu_orientation(orientation) {
+        Orientation::Horizontal | Orientation::Both => {
+            if next_rect.x() > prev_rect.x() {
+                Some(NavigationMenuActivationDirection::Right)
+            } else if next_rect.x() < prev_rect.x() {
+                Some(NavigationMenuActivationDirection::Left)
+            } else {
+                None
+            }
+        }
+        Orientation::Vertical => {
+            if next_rect.y() > prev_rect.y() {
+                Some(NavigationMenuActivationDirection::Down)
+            } else if next_rect.y() < prev_rect.y() {
+                Some(NavigationMenuActivationDirection::Up)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Returns whether focus should be restored to the previously active trigger when
+/// the navigation menu finishes closing.
+///
+/// Returns `false` for `TriggerHover`, `OutsidePress`, and `FocusOut`; returns
+/// `true` for keyboard/click/programmatic close reasons (`EscapeKey`,
+/// `TriggerPress`, `LinkPress`, `ImperativeAction`, `ListNavigation`, `None`).
+pub const fn should_restore_focus_on_close(reason: NavigationMenuOpenChangeReason) -> bool {
+    reason.should_restore_focus()
+}
+
+/// Returns `true` when a trigger click occurs within the patient-click window
+/// (`0..PATIENT_CLICK_THRESHOLD_MS`) after hover-open and should keep the popup open.
+pub const fn should_stick_open_on_trigger_click(elapsed_since_hover_open_ms: u64) -> bool {
+    elapsed_since_hover_open_ms < PATIENT_CLICK_THRESHOLD_MS
+}
+
+/// Pure state guard implementing the 500ms patient-click stick-if-open rule on triggers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NavigationMenuPatientClickGuard {
+    opened_via_hover_at_ms: Option<u64>,
+    stick_if_open: bool,
+}
+
+impl NavigationMenuPatientClickGuard {
+    pub const fn new() -> Self {
+        Self {
+            opened_via_hover_at_ms: None,
+            stick_if_open: false,
+        }
+    }
+
+    pub const fn is_sticking_open(&self) -> bool {
+        self.stick_if_open
+    }
+
+    pub fn on_hover_open(&mut self, now_ms: u64) {
+        self.opened_via_hover_at_ms = Some(now_ms);
+        self.stick_if_open = true;
+    }
+
+    pub fn on_threshold_elapsed(&mut self) {
+        self.stick_if_open = false;
+    }
+
+    pub fn on_close(&mut self) {
+        self.opened_via_hover_at_ms = None;
+        self.stick_if_open = false;
+    }
+
+    /// Returns `true` when clicking the trigger at `now_ms` should close the active menu,
+    /// or `false` when the menu should remain open (either inactive trigger or within the
+    /// `0..500ms` patient-click window after hover-open).
+    pub const fn should_close_on_trigger_click(&self, is_active_item: bool, now_ms: u64) -> bool {
+        if !is_active_item {
+            return false;
+        }
+        if !self.stick_if_open {
+            return true;
+        }
+        match self.opened_via_hover_at_ms {
+            Some(opened_at) => !should_stick_open_on_trigger_click(now_ms.saturating_sub(opened_at)),
+            None => false,
+        }
+    }
+}
+
+/// Returns `true` when the popup's resolved physical placement side is `Top` or `Left`,
+/// requiring absolute corner anchoring so width/height transitions grow away from the anchor.
+pub const fn is_origin_side(side: PlacementSide, dir: Direction) -> bool {
+    matches!(
+        side.resolve_physical(dir),
+        PlacementSide::Top | PlacementSide::Left
+    )
+}
+
+/// Inline corner-anchoring CSS for `NavigationMenuPopup` when `is_origin_side(side, dir)` holds.
+pub const fn popup_origin_side_style(side: PlacementSide, dir: Direction) -> Option<&'static str> {
+    match side.resolve_physical(dir) {
+        PlacementSide::Top => Some("position: absolute; bottom: 0; left: 0;"),
+        PlacementSide::Left => Some("position: absolute; top: 0; right: 0;"),
+        _ => None,
+    }
+}
+
+/// Pure state machine for two-frame fixed/auto popup & positioner sizing,
+/// controlled-close size freeze, and mid-exit re-entry tracking.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavigationMenuPopupSizingState {
+    popup_size: NavigationMenuPopupSizeMode,
+    positioner_size: Option<NavigationMenuPopupSize>,
+    last_measured_size: Option<NavigationMenuPopupSize>,
+    auto_size_reset_gen: u64,
+    reopened_from_exit: bool,
+}
+
+impl NavigationMenuPopupSizingState {
+    pub const fn new() -> Self {
+        Self {
+            popup_size: NavigationMenuPopupSizeMode::Auto,
+            positioner_size: None,
+            last_measured_size: None,
+            auto_size_reset_gen: 0,
+            reopened_from_exit: false,
+        }
+    }
+
+    pub const fn popup_size(&self) -> NavigationMenuPopupSizeMode {
+        self.popup_size
+    }
+
+    pub const fn positioner_size(&self) -> Option<NavigationMenuPopupSize> {
+        self.positioner_size
+    }
+
+    pub const fn last_measured_size(&self) -> Option<NavigationMenuPopupSize> {
+        self.last_measured_size
+    }
+
+    pub const fn auto_size_reset_gen(&self) -> u64 {
+        self.auto_size_reset_gen
+    }
+
+    pub const fn reopened_from_exit(&self) -> bool {
+        self.reopened_from_exit
+    }
+
+    /// Begins Frame 1 of an open or active-item switch: locks `--popup-*` to the starting
+    /// dimensions and `--positioner-*` to the measured target dimensions, returning a fresh
+    /// cancellation token generation for Frame 2 and the post-animation auto-size reset.
+    pub fn begin_open_or_switch(
+        &mut self,
+        current_size: Option<NavigationMenuPopupSize>,
+        measured_size: NavigationMenuPopupSize,
+        was_exiting: bool,
+    ) -> u64 {
+        self.auto_size_reset_gen = self.auto_size_reset_gen.saturating_add(1);
+        self.reopened_from_exit = was_exiting;
+
+        let target = if measured_size.is_positive() {
+            Some(measured_size)
+        } else {
+            self.last_measured_size
+        };
+
+        if let Some(target_size) = target {
+            self.last_measured_size = Some(target_size);
+            let start_size = current_size
+                .filter(|s| s.is_positive())
+                .unwrap_or(target_size);
+            self.popup_size = NavigationMenuPopupSizeMode::Fixed(start_size);
+            self.positioner_size = Some(target_size);
+        }
+
+        self.auto_size_reset_gen
+    }
+
+    /// Commits Frame 2 of an open/switch transition: sets `--popup-*` to the target
+    /// dimensions when `generation` is still current.
+    pub fn commit_target_size(
+        &mut self,
+        measured_size: NavigationMenuPopupSize,
+        generation: u64,
+    ) -> bool {
+        if generation != self.auto_size_reset_gen {
+            return false;
+        }
+        if measured_size.is_positive() {
+            self.last_measured_size = Some(measured_size);
+            self.popup_size = NavigationMenuPopupSizeMode::Fixed(measured_size);
+            self.positioner_size = Some(measured_size);
+        }
+        true
+    }
+
+    /// Resets `--popup-width` / `--popup-height` back to `auto` once transitions finish,
+    /// while preserving `--positioner-*` for controlled-close freeze.
+    pub fn finish_size_transition_to_auto(&mut self, generation: u64) -> bool {
+        if generation != self.auto_size_reset_gen {
+            return false;
+        }
+        self.popup_size = NavigationMenuPopupSizeMode::Auto;
+        true
+    }
+
+    /// Freezes both `--popup-*` and `--positioner-*` to the last known positive positioner
+    /// size during a controlled close so closing transitions animate from a stable box.
+    pub fn freeze_for_controlled_close(&mut self) -> Option<NavigationMenuPopupSize> {
+        let size = self
+            .positioner_size
+            .filter(|s| s.is_positive())
+            .or_else(|| self.last_measured_size.filter(|s| s.is_positive()))?;
+        self.auto_size_reset_gen = self.auto_size_reset_gen.saturating_add(1);
+        self.popup_size = NavigationMenuPopupSizeMode::Fixed(size);
+        self.positioner_size = Some(size);
+        Some(size)
+    }
+
+    /// Clears `reopened_from_exit` once the re-entry frame has been consumed.
+    pub fn clear_reopened_from_exit(&mut self) {
+        self.reopened_from_exit = false;
+    }
+
+    /// Resets sizing and re-entry state when the popup fully unmounts.
+    pub fn on_unmount(&mut self) {
+        self.auto_size_reset_gen = self.auto_size_reset_gen.saturating_add(1);
+        self.popup_size = NavigationMenuPopupSizeMode::Auto;
+        self.positioner_size = None;
+        self.reopened_from_exit = false;
+    }
+
+    /// Unprefixed `--popup-width` / `--popup-height` CSS variables.
+    pub fn popup_css_variables(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("--popup-width", self.popup_size.css_width()),
+            ("--popup-height", self.popup_size.css_height()),
+        ]
+    }
+
+    /// Unprefixed `--positioner-width` / `--positioner-height` CSS variables.
+    pub fn positioner_css_variables(&self) -> Vec<(&'static str, String)> {
+        let Some(size) = self.positioner_size.filter(|s| s.is_positive()) else {
+            return Vec::new();
+        };
+        vec![
+            ("--positioner-width", format!("{}px", size.width)),
+            ("--positioner-height", format!("{}px", size.height)),
+        ]
+    }
 }

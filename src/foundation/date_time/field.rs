@@ -460,17 +460,17 @@ impl SegmentEngine {
         placeholder: TimeValue,
     ) -> Self {
         let default_period = placeholder.time().day_period();
-        let mut values = SegmentValues::default();
-        values.day_period = Some(default_period);
+        let values = SegmentValues {
+            day_period: Some(default_period),
+            ..Default::default()
+        };
         let mut edit_states = SegmentEditStates::default();
         edit_states.mark_all_left_focus();
         Self {
             mode: FieldMode::Time { granularity },
             locale,
             hour_cycle,
-            placeholder_date: DateValue::Date(
-                placeholder.date().unwrap_or_else(CalendarDate::default),
-            ),
+            placeholder_date: DateValue::Date(placeholder.date().unwrap_or_default()),
             placeholder_time: placeholder,
             values,
             edit_states,
@@ -1041,10 +1041,8 @@ impl SegmentEngine {
 
         let announcement = if let Some(dv) = committed_date_value {
             Some(dv.to_iso_string())
-        } else if let Some(tv) = committed_time_value {
-            Some(tv.to_iso_string())
         } else {
-            None
+            committed_time_value.map(|tv| tv.to_iso_string())
         };
 
         SegmentTransitionResult {
@@ -1146,9 +1144,7 @@ impl SegmentEngine {
     }
 
     fn apply_digit(&mut self, kind: SegmentKind, d: u8) -> Option<SegmentFocusMove> {
-        let Some(editable) = kind.as_editable() else {
-            return None;
-        };
+        let editable = kind.as_editable()?;
         if editable == EditableSegmentKind::DayPeriod {
             return None;
         }
@@ -1439,9 +1435,7 @@ impl SegmentEngine {
     }
 
     fn apply_backspace(&mut self, kind: SegmentKind) -> Option<SegmentFocusMove> {
-        let Some(editable) = kind.as_editable() else {
-            return None;
-        };
+        let editable = kind.as_editable()?;
         if kind == SegmentKind::DayPeriod {
             self.values.day_period = Some(DayPeriod::Am);
             self.day_period_hint = DayPeriod::Am;

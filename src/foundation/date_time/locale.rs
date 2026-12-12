@@ -269,6 +269,7 @@ impl Default for CalendarLabels {
 /// Pure-Rust calendar locale configuration (`en-US`, `en-GB`, `ko-KR`, `iso`, or consumer-injected [`CalendarLabels`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[allow(clippy::large_enum_variant)]
 pub enum CalendarLocale {
     #[default]
     EnUs,
@@ -796,6 +797,7 @@ impl Default for FieldLocaleTemplate {
 /// Pure-Rust locale format selector for segmented date and time fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[allow(clippy::large_enum_variant)]
 pub enum FieldLocaleFormat {
     #[default]
     EnUs,

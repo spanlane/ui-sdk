@@ -11,24 +11,36 @@ use crate::{
         shared::{ScopeHandle, data_presence_attr},
         state::DataState,
     },
-    math::round_f64,
+    math::{round_f64, sqrt_f64},
 };
 
 use super::{
     attrs::{
-        DrawerCloseAttributes, DrawerContentAttributes, DrawerDescriptionAttributes,
-        DrawerHandleAttributes, DrawerOutletAttributes, DrawerOverlayAttributes,
-        DrawerPortalAttributes, DrawerRootAttributes, DrawerTitleAttributes,
-        DrawerTriggerAttributes,
+        DrawerBackdropAttributes, DrawerCloseAttributes, DrawerContentAttributes,
+        DrawerDescriptionAttributes, DrawerHandleAttributes, DrawerIndentAttributes,
+        DrawerIndentBackgroundAttributes, DrawerOutletAttributes, DrawerOverlayAttributes,
+        DrawerPopupAttributes, DrawerPortalAttributes, DrawerRootAttributes,
+        DrawerSwipeHandleAttributes, DrawerTitleAttributes, DrawerTriggerAttributes,
+        DrawerViewportAttributes,
     },
     relationships::DrawerRelationships,
     types::{
-        DRAWER_PARTS, DrawerDirection, DrawerDragPhysics, DrawerHandleAction,
-        DrawerHandleKeyIntent, DrawerMode, DrawerOpenChangeReason, DrawerPart,
-        DrawerReleaseDecision, DrawerSnapContext, DrawerSnapPoint, DrawerSnapPointChangeReason,
-        DrawerStateRequest, ResolvedSnapPoint,
+        DRAWER_PARTS, DrawerCloseFocusPolicy, DrawerDirection, DrawerDragPhysics,
+        DrawerHandleAction, DrawerHandleKeyIntent, DrawerMode, DrawerOpenChangeReason,
+        DrawerOpenFocusPolicy, DrawerPart, DrawerReleaseDecision, DrawerSnapContext,
+        DrawerSnapPoint, DrawerSnapPointChangeReason, DrawerStateRequest, DrawerSwipeDirection,
+        ResolvedSnapPoint,
     },
 };
+
+pub const MIN_SWIPE_THRESHOLD: f64 = 10.0;
+pub const REVERSE_CANCEL_THRESHOLD: f64 = 10.0;
+pub const FAST_SWIPE_VELOCITY: f64 = 0.5;
+pub const SNAP_VELOCITY_THRESHOLD: f64 = 0.5;
+pub const SNAP_VELOCITY_MULTIPLIER: f64 = 300.0;
+pub const MAX_SNAP_VELOCITY: f64 = 4.0;
+pub const AXIS_LOCK_SLOP: f64 = 6.0;
+pub const AXIS_LOCK_BIAS: f64 = 2.0;
 
 const VELOCITY_TRACKER_CAPACITY: usize = 20;
 const DEFAULT_VELOCITY_HORIZON_MS: f64 = 70.0;
@@ -670,6 +682,140 @@ pub fn evaluate_drag_release(input: DrawerDragReleaseInput<'_>) -> DrawerRelease
     }
 }
 
+/// Computes normalized swipe-dismiss progress in `[0.0, 1.0]` where `0.0` is
+/// resting open and `1.0` is fully dismissed.
+pub fn compute_swipe_progress(dismiss_delta_px: f64, size_px: f64) -> f64 {
+    if !dismiss_delta_px.is_finite() || !size_px.is_finite() || size_px <= 0.0 {
+        return 0.0;
+    }
+    (dismiss_delta_px / size_px).clamp(0.0, 1.0)
+}
+
+/// Computes normalized swipe progress in `[0.0, 1.0]` for a multi-snap drawer
+/// interpolated across its two topmost (largest-extent / smallest-offset) snap stops.
+///
+/// `resolved_snaps` must be sorted ascending by extent. `active_offset_px` is the
+/// resting offset from the fully-expanded top (`popup_height - active_extent`).
+/// Returns `None` when fewer than 2 snap points exist, `popup_height <= 0.0`, or
+/// the top two stops have zero range.
+pub fn compute_snap_swipe_progress(
+    resolved_snaps: &[ResolvedSnapPoint],
+    popup_height: f64,
+    active_offset_px: f64,
+    drag_delta_px: f64,
+) -> Option<f64> {
+    if resolved_snaps.len() < 2
+        || !popup_height.is_finite()
+        || popup_height <= 0.0
+        || !active_offset_px.is_finite()
+        || !drag_delta_px.is_finite()
+    {
+        return None;
+    }
+    let top_extent = resolved_snaps[resolved_snaps.len() - 1].extent;
+    let second_extent = resolved_snaps[resolved_snaps.len() - 2].extent;
+    let min_offset = (popup_height - top_extent).max(0.0);
+    let next_offset = (popup_height - second_extent).max(0.0);
+    let range = next_offset - min_offset;
+    if !range.is_finite() || range <= 0.0 {
+        return None;
+    }
+    let current_offset = (active_offset_px + drag_delta_px).clamp(0.0, popup_height);
+    Some(((current_offset - min_offset) / range).clamp(0.0, 1.0))
+}
+
+/// Computes the swipe release transition duration scalar in `[0.1, 1.0]` from
+/// remaining dismiss distance (px) and release velocity (px/ms):
+/// `clamp(remaining / clamp(|velocity|, 0.2, 4.0), 80.0, 360.0) / 400.0`.
+pub fn compute_swipe_release_strength(remaining: f64, velocity: f64) -> f64 {
+    if !remaining.is_finite() || !velocity.is_finite() {
+        return 1.0;
+    }
+    let clamped_velocity = velocity.abs().clamp(0.2, 4.0);
+    let clamped_remaining = remaining.max(0.0);
+    let duration_ms = (clamped_remaining / clamped_velocity).clamp(80.0, 360.0);
+    (duration_ms / 400.0).clamp(0.1, 1.0)
+}
+
+/// Resolves vertical swipe movement for a snap point, applying square-root
+/// damping once the drag overshoots the fully-open edge (`base_offset + movement_value < 0.0`).
+pub fn get_snap_point_swipe_movement(base_offset: f64, movement_value: f64) -> f64 {
+    if !base_offset.is_finite() || !movement_value.is_finite() {
+        return 0.0;
+    }
+    let next_offset = base_offset + movement_value;
+    if next_offset >= 0.0 {
+        return movement_value;
+    }
+    -sqrt_f64(-next_offset) - base_offset
+}
+
+/// Returns `true` when cross-axis travel (`dx` for a vertical drawer) exceeds
+/// `slop` and leads drawer-axis travel (`dy`) by more than `bias`.
+pub fn should_yield_cross_axis(dx: f64, dy: f64, slop: f64, bias: f64) -> bool {
+    if !dx.is_finite() || !dy.is_finite() || !slop.is_finite() || !bias.is_finite() {
+        return false;
+    }
+    let abs_cross = dx.abs();
+    let abs_drawer = dy.abs();
+    abs_cross >= slop && abs_cross > abs_drawer + bias
+}
+
+/// Direction-aware variant of [`should_yield_cross_axis`], selecting cross axis
+/// and drawer axis from `direction`.
+pub fn should_yield_cross_axis_for_direction(
+    dx: f64,
+    dy: f64,
+    direction: DrawerSwipeDirection,
+    slop: f64,
+    bias: f64,
+) -> bool {
+    if direction.is_vertical() {
+        should_yield_cross_axis(dx, dy, slop, bias)
+    } else {
+        should_yield_cross_axis(dy, dx, slop, bias)
+    }
+}
+
+/// Returns `true` when a scrollable container is at the boundary from which
+/// swiping in `direction` may hand off to the drawer:
+/// - `Down` / `Right`: `scroll_offset <= 0.0`
+/// - `Up` / `Left`: `scroll_offset >= max_scroll.max(0.0)`
+pub fn is_at_dismiss_edge(
+    scroll_offset: f64,
+    max_scroll: f64,
+    direction: DrawerSwipeDirection,
+) -> bool {
+    if !scroll_offset.is_finite() || !max_scroll.is_finite() {
+        return false;
+    }
+    let max_scroll = max_scroll.max(0.0);
+    match direction {
+        DrawerSwipeDirection::Down | DrawerSwipeDirection::Right => scroll_offset <= 0.0,
+        DrawerSwipeDirection::Up | DrawerSwipeDirection::Left => scroll_offset >= max_scroll,
+    }
+}
+
+/// Returns `true` when popup height measurement should be skipped to prevent
+/// nested-drawer height-stretch feedback loops.
+pub fn should_skip_popup_height_update(
+    has_nested_drawer: bool,
+    frontmost_height: f64,
+    prev_height: f64,
+    offset_height: f64,
+) -> bool {
+    if !prev_height.is_finite() || prev_height <= 0.0 {
+        return false;
+    }
+    if has_nested_drawer {
+        return true;
+    }
+    frontmost_height.is_finite()
+        && offset_height.is_finite()
+        && frontmost_height > prev_height
+        && offset_height > prev_height
+}
+
 /// Composed overlay lifecycle state for a drawer primitive, aligned with
 /// `foundation::overlay` (`Presence`, `FocusScope`, `FocusGuards`,
 /// `DismissLayer`, `NestedOverlayState`, and `PortalHost`).
@@ -681,27 +827,32 @@ pub struct DrawerLifecycle {
     focus_guards: FocusGuards<String>,
     dismiss_layer: DismissLayer<String>,
     nested_state: NestedOverlayState,
+    modal_layer: bool,
+    scroll_lock: bool,
+    pointer_inert: bool,
+    disable_pointer_dismissal: bool,
 }
 
 impl DrawerLifecycle {
     pub fn new(
         relationships: &DrawerRelationships,
         open: bool,
-        modal: bool,
+        modal: impl Into<DrawerMode>,
         dismissible: bool,
         nested: bool,
     ) -> Self {
+        let mode = modal.into();
         let mut focus_scope = FocusScope::new(relationships.content_id().to_owned())
-            .with_trap_focus(modal)
+            .with_trap_focus(mode.traps_focus())
             .with_loop_focus(true);
         focus_scope.capture_restore_target(Some(relationships.trigger_id().to_owned()));
         focus_scope.set_autofocus_enabled(true);
 
         let mut dismiss_layer =
-            DismissLayer::new(relationships.content_id().to_owned()).with_modal(modal);
+            DismissLayer::new(relationships.content_id().to_owned()).with_modal(mode.is_modal());
         dismiss_layer.set_escape_dismiss(dismissible);
-        dismiss_layer.set_pointer_down_outside_dismiss(modal && dismissible);
-        dismiss_layer.set_focus_outside_dismiss(false);
+        dismiss_layer.set_pointer_down_outside_dismiss(dismissible);
+        dismiss_layer.set_focus_outside_dismiss(mode == DrawerMode::NonModal && dismissible);
 
         Self {
             portal_host: PortalHost::default_host(),
@@ -713,6 +864,10 @@ impl DrawerLifecycle {
             ),
             dismiss_layer,
             nested_state: NestedOverlayState::new(nested),
+            modal_layer: mode.is_modal(),
+            scroll_lock: mode.locks_scroll(),
+            pointer_inert: mode.is_pointer_inert(),
+            disable_pointer_dismissal: false,
         }
     }
 
@@ -806,13 +961,44 @@ impl DrawerLifecycle {
         focus_unregistered || dismiss_unregistered
     }
 
-    pub(crate) fn sync_policies(&mut self, modal: bool, dismissible: bool) {
-        self.focus_scope.set_trap_focus(modal);
+    pub const fn is_modal_layer(&self) -> bool {
+        self.modal_layer
+    }
+
+    pub const fn locks_scroll(&self) -> bool {
+        self.scroll_lock
+    }
+
+    pub const fn is_pointer_inert(&self) -> bool {
+        self.pointer_inert
+    }
+
+    pub const fn is_pointer_dismissal_disabled(&self) -> bool {
+        self.disable_pointer_dismissal
+    }
+
+    pub(crate) fn sync_policies(
+        &mut self,
+        mode: DrawerMode,
+        dismissible: bool,
+        disable_pointer_dismissal: bool,
+    ) {
+        let modal_layer = mode.is_modal();
+        let trap_focus = mode.traps_focus();
+        self.modal_layer = modal_layer;
+        self.scroll_lock = mode.locks_scroll();
+        self.pointer_inert = mode.is_pointer_inert();
+        self.disable_pointer_dismissal = disable_pointer_dismissal;
+
+        self.focus_scope.set_trap_focus(trap_focus);
         self.focus_scope.set_loop_focus(true);
-        self.dismiss_layer.set_modal(modal);
+        self.dismiss_layer.set_modal(modal_layer);
         self.dismiss_layer.set_escape_dismiss(dismissible);
         self.dismiss_layer
-            .set_pointer_down_outside_dismiss(modal && dismissible);
+            .set_pointer_down_outside_dismiss(dismissible && !disable_pointer_dismissal);
+        self.dismiss_layer.set_focus_outside_dismiss(
+            mode == DrawerMode::NonModal && dismissible && !disable_pointer_dismissal,
+        );
     }
 }
 
@@ -823,11 +1009,15 @@ pub struct DrawerDef {
     pub direction: DrawerDirection,
     pub mode: DrawerMode,
     pub dismissible: bool,
+    pub disable_pointer_dismissal: bool,
     pub nested: bool,
     pub should_scale_background: bool,
     pub snap_points: Vec<DrawerSnapPoint>,
     pub default_snap_point: Option<DrawerSnapPoint>,
+    pub snap_to_sequential_points: bool,
     pub modal_above: Option<DrawerSnapPoint>,
+    pub open_focus: DrawerOpenFocusPolicy,
+    pub close_focus: DrawerCloseFocusPolicy,
     pub physics: DrawerDragPhysics,
 }
 
@@ -843,11 +1033,15 @@ impl DrawerDef {
             direction: DrawerDirection::Bottom,
             mode: DrawerMode::Modal,
             dismissible: true,
+            disable_pointer_dismissal: false,
             nested: false,
             should_scale_background: false,
             snap_points: Vec::new(),
             default_snap_point: None,
+            snap_to_sequential_points: false,
             modal_above: None,
+            open_focus: DrawerOpenFocusPolicy::Popup,
+            close_focus: DrawerCloseFocusPolicy::Trigger,
             physics: DrawerDragPhysics::ios_default(),
         }
     }
@@ -857,13 +1051,28 @@ impl DrawerDef {
         self
     }
 
+    pub const fn with_swipe_direction(mut self, direction: DrawerSwipeDirection) -> Self {
+        self.direction = direction.to_direction();
+        self
+    }
+
     pub const fn with_mode(mut self, mode: DrawerMode) -> Self {
         self.mode = mode;
         self
     }
 
+    pub fn with_modal(mut self, mode: impl Into<DrawerMode>) -> Self {
+        self.mode = mode.into();
+        self
+    }
+
     pub const fn with_dismissible(mut self, dismissible: bool) -> Self {
         self.dismissible = dismissible;
+        self
+    }
+
+    pub const fn with_disable_pointer_dismissal(mut self, disable_pointer_dismissal: bool) -> Self {
+        self.disable_pointer_dismissal = disable_pointer_dismissal;
         self
     }
 
@@ -887,8 +1096,23 @@ impl DrawerDef {
         self
     }
 
+    pub const fn with_snap_to_sequential_points(mut self, sequential: bool) -> Self {
+        self.snap_to_sequential_points = sequential;
+        self
+    }
+
     pub const fn with_modal_above(mut self, modal_above: Option<DrawerSnapPoint>) -> Self {
         self.modal_above = modal_above;
+        self
+    }
+
+    pub fn with_open_focus(mut self, policy: DrawerOpenFocusPolicy) -> Self {
+        self.open_focus = policy;
+        self
+    }
+
+    pub fn with_close_focus(mut self, policy: DrawerCloseFocusPolicy) -> Self {
+        self.close_focus = policy;
         self
     }
 
@@ -898,6 +1122,9 @@ impl DrawerDef {
     }
 
     pub fn effective_default_snap(&self) -> DrawerSnapPoint {
+        if !self.direction.is_vertical() {
+            return DrawerSnapPoint::Content;
+        }
         self.default_snap_point
             .or_else(|| self.snap_points.first().copied())
             .unwrap_or(DrawerSnapPoint::Content)
@@ -913,14 +1140,18 @@ pub struct DrawerState {
     direction: DrawerDirection,
     mode: DrawerMode,
     dismissible: bool,
+    disable_pointer_dismissal: bool,
     should_scale_background: bool,
     dragging: bool,
     drag_offset_px: f64,
     snap_points: Vec<DrawerSnapPoint>,
     default_snap_point: Option<DrawerSnapPoint>,
     active_snap_point: Option<DrawerSnapPoint>,
+    snap_to_sequential_points: bool,
     modal_above: Option<DrawerSnapPoint>,
     resolved_snap_points: Vec<ResolvedSnapPoint>,
+    open_focus: DrawerOpenFocusPolicy,
+    close_focus: DrawerCloseFocusPolicy,
     physics: DrawerDragPhysics,
     last_open_reason: Option<DrawerOpenChangeReason>,
     last_snap_reason: Option<DrawerSnapPointChangeReason>,
@@ -929,7 +1160,8 @@ pub struct DrawerState {
 impl DrawerState {
     pub fn new(scope: ScopeHandle, def: DrawerDef, open: bool) -> Self {
         let relationships = DrawerRelationships::new(scope);
-        let active_snap_point = if open {
+        let has_vertical_snaps = def.direction.is_vertical() && !def.snap_points.is_empty();
+        let active_snap_point = if open && has_vertical_snaps {
             Some(def.effective_default_snap())
         } else {
             None
@@ -937,7 +1169,7 @@ impl DrawerState {
         let lifecycle = DrawerLifecycle::new(
             &relationships,
             open,
-            def.mode.is_modal(),
+            def.mode,
             def.dismissible,
             def.nested,
         );
@@ -948,14 +1180,18 @@ impl DrawerState {
             direction: def.direction,
             mode: def.mode,
             dismissible: def.dismissible,
+            disable_pointer_dismissal: def.disable_pointer_dismissal,
             should_scale_background: def.should_scale_background,
             dragging: false,
             drag_offset_px: 0.0,
             snap_points: def.snap_points,
             default_snap_point: def.default_snap_point,
             active_snap_point,
+            snap_to_sequential_points: def.snap_to_sequential_points,
             modal_above: def.modal_above,
             resolved_snap_points: Vec::new(),
+            open_focus: def.open_focus,
+            close_focus: def.close_focus,
             physics: def.physics,
             last_open_reason: None,
             last_snap_reason: None,
@@ -1096,8 +1332,21 @@ impl DrawerState {
         self.direction
     }
 
+    pub const fn swipe_direction(&self) -> DrawerSwipeDirection {
+        self.direction.to_swipe_direction()
+    }
+
     pub fn set_direction(&mut self, direction: DrawerDirection) {
         self.direction = direction;
+        if !direction.is_vertical() {
+            self.resolved_snap_points.clear();
+            self.active_snap_point = None;
+            self.sync_lifecycle_policies();
+        }
+    }
+
+    pub fn set_swipe_direction(&mut self, direction: DrawerSwipeDirection) {
+        self.set_direction(direction.to_direction());
     }
 
     pub const fn mode(&self) -> DrawerMode {
@@ -1116,6 +1365,55 @@ impl DrawerState {
     pub fn set_dismissible(&mut self, dismissible: bool) {
         self.dismissible = dismissible;
         self.sync_lifecycle_policies();
+    }
+
+    pub const fn is_pointer_dismissal_disabled(&self) -> bool {
+        self.disable_pointer_dismissal
+    }
+
+    pub fn set_disable_pointer_dismissal(&mut self, disable_pointer_dismissal: bool) {
+        self.disable_pointer_dismissal = disable_pointer_dismissal;
+        self.sync_lifecycle_policies();
+    }
+
+    pub const fn snap_to_sequential_points(&self) -> bool {
+        self.snap_to_sequential_points
+    }
+
+    pub fn set_snap_to_sequential_points(&mut self, sequential: bool) {
+        self.snap_to_sequential_points = sequential;
+    }
+
+    pub const fn open_focus(&self) -> &DrawerOpenFocusPolicy {
+        &self.open_focus
+    }
+
+    pub const fn close_focus(&self) -> &DrawerCloseFocusPolicy {
+        &self.close_focus
+    }
+
+    pub const fn is_modal_layer(&self) -> bool {
+        self.lifecycle.is_modal_layer()
+    }
+
+    pub const fn locks_scroll(&self) -> bool {
+        self.lifecycle.locks_scroll()
+    }
+
+    pub const fn is_pointer_inert(&self) -> bool {
+        self.lifecycle.is_pointer_inert()
+    }
+
+    pub fn has_snap_points(&self) -> bool {
+        self.direction.is_vertical() && !self.snap_points.is_empty()
+    }
+
+    pub fn effective_snap_points(&self) -> &[DrawerSnapPoint] {
+        if self.direction.is_vertical() {
+            &self.snap_points
+        } else {
+            &[]
+        }
     }
 
     pub const fn is_nested(&self) -> bool {
@@ -1227,12 +1525,24 @@ impl DrawerState {
         }
     }
 
+    /// Effective mode, accounting for `modal_above` interactive snap points.
+    pub fn effective_mode(&self) -> DrawerMode {
+        if self.is_interactive() {
+            DrawerMode::NonModal
+        } else {
+            self.mode
+        }
+    }
+
     /// Effective modality, accounting for `modal_above` interactive snap points.
     pub fn is_modal(&self) -> bool {
-        self.mode.is_modal() && !self.is_interactive()
+        self.effective_mode().is_modal()
     }
 
     pub fn active_snap_index(&self) -> Option<usize> {
+        if !self.has_snap_points() {
+            return None;
+        }
         if !self.resolved_snap_points.is_empty() {
             return find_snap_index(
                 &self.resolved_snap_points,
@@ -1240,30 +1550,34 @@ impl DrawerState {
             );
         }
         let active = self.active_snap_point?;
-        let points = if self.snap_points.is_empty() {
-            return Some(0);
-        } else {
-            &self.snap_points
-        };
-        points.iter().position(|entry| entry.same_value(&active))
+        self.snap_points
+            .iter()
+            .position(|entry| entry.same_value(&active))
     }
 
     pub fn snap_count(&self) -> usize {
+        if !self.has_snap_points() {
+            return 0;
+        }
         if !self.resolved_snap_points.is_empty() {
             self.resolved_snap_points.len()
-        } else if !self.snap_points.is_empty() {
-            self.snap_points.len()
         } else {
-            1
+            self.snap_points.len()
         }
     }
 
     pub fn is_expanded(&self) -> bool {
+        if !self.open || !self.has_snap_points() {
+            return false;
+        }
         let count = self.snap_count();
         count > 0 && self.active_snap_index() == Some(count - 1)
     }
 
     pub fn can_expand(&self) -> bool {
+        if !self.has_snap_points() {
+            return false;
+        }
         let count = self.snap_count();
         match self.active_snap_index() {
             Some(index) => index + 1 < count,
@@ -1272,17 +1586,35 @@ impl DrawerState {
     }
 
     pub fn can_collapse(&self) -> bool {
+        if !self.has_snap_points() {
+            return false;
+        }
         matches!(self.active_snap_index(), Some(index) if index > 0)
     }
 
     pub fn default_snap(&self) -> DrawerSnapPoint {
+        if !self.direction.is_vertical() {
+            return DrawerSnapPoint::Content;
+        }
         self.default_snap_point
             .or_else(|| self.snap_points.first().copied())
             .unwrap_or(DrawerSnapPoint::Content)
     }
 
     /// Resolves configured snap points against measured viewport/content geometry.
+    /// Horizontal drawers (`Left` / `Right`) ignore configured snap points.
     pub fn resolve_snaps(&mut self, ctx: DrawerSnapContext) -> &[ResolvedSnapPoint] {
+        if !self.direction.is_vertical() {
+            self.resolved_snap_points.clear();
+            self.active_snap_point = None;
+            self.sync_lifecycle_policies();
+            return &self.resolved_snap_points;
+        }
+        if self.snap_points.is_empty() {
+            self.resolved_snap_points.clear();
+            self.sync_lifecycle_policies();
+            return &self.resolved_snap_points;
+        }
         self.resolved_snap_points = resolve_snap_points(&self.snap_points, ctx);
         self.sync_lifecycle_policies();
         &self.resolved_snap_points
@@ -1298,6 +1630,12 @@ impl DrawerState {
         ctx: DrawerSnapContext,
     ) -> bool {
         self.snap_points = snaps;
+        if !self.direction.is_vertical() || self.snap_points.is_empty() {
+            self.resolved_snap_points.clear();
+            let changed = self.active_snap_point.take().is_some();
+            self.sync_lifecycle_policies();
+            return changed;
+        }
         self.resolved_snap_points = resolve_snap_points(&self.snap_points, ctx);
 
         let mut changed = false;
@@ -1338,7 +1676,9 @@ impl DrawerState {
     }
 
     /// Opens or closes the drawer. Respects `dismissible` for user-initiated
-    /// dismissal reasons (`EscapeKey`, `OutsidePress`, `Swipe`).
+    /// dismissal reasons (`EscapeKey`, `OutsidePress`, `FocusOut`, `Swipe`, `CloseWatcher`)
+    /// and `disable_pointer_dismissal` for `OutsidePress` and `FocusOut` while keeping
+    /// `EscapeKey` and `Swipe` active.
     ///
     /// Closing resets descendant nested counts via `NestedOverlayState::reset_nested_counts`
     /// and restores `active_snap_point` to `default_snap_point` (or first snap point) on reopen.
@@ -1346,23 +1686,34 @@ impl DrawerState {
         if self.open == open {
             return false;
         }
-        if !open
-            && !self.dismissible
-            && matches!(
-                reason,
-                DrawerOpenChangeReason::EscapeKey
-                    | DrawerOpenChangeReason::OutsidePress
-                    | DrawerOpenChangeReason::Swipe
-            )
-        {
-            return false;
+        if !open {
+            if !self.dismissible
+                && matches!(
+                    reason,
+                    DrawerOpenChangeReason::EscapeKey
+                        | DrawerOpenChangeReason::OutsidePress
+                        | DrawerOpenChangeReason::FocusOut
+                        | DrawerOpenChangeReason::Swipe
+                        | DrawerOpenChangeReason::CloseWatcher
+                )
+            {
+                return false;
+            }
+            if self.disable_pointer_dismissal
+                && matches!(
+                    reason,
+                    DrawerOpenChangeReason::OutsidePress | DrawerOpenChangeReason::FocusOut
+                )
+            {
+                return false;
+            }
         }
         self.open = open;
         self.last_open_reason = Some(reason);
         self.dragging = false;
         self.drag_offset_px = 0.0;
         self.lifecycle.presence_mut().sync(open);
-        if open && self.active_snap_point.is_none() {
+        if open && self.has_snap_points() && self.active_snap_point.is_none() {
             self.active_snap_point = Some(self.default_snap());
         } else if !open {
             self.lifecycle.nested_state_mut().reset_nested_counts();
@@ -1397,7 +1748,7 @@ impl DrawerState {
     /// Returns `None` when closed or already at the smallest snap point
     /// (indicating the back action should dismiss the drawer instead).
     pub fn step_down_for_back(&mut self) -> Option<DrawerSnapPoint> {
-        if !self.open {
+        if !self.open || !self.has_snap_points() {
             return None;
         }
         let index = self.active_snap_index()?;
@@ -1424,6 +1775,9 @@ impl DrawerState {
         action: DrawerHandleAction,
         reason: DrawerSnapPointChangeReason,
     ) -> Option<DrawerSnapPoint> {
+        if !self.has_snap_points() {
+            return None;
+        }
         let count = self.snap_count();
         let next_index = step_snap_index(self.active_snap_index(), count, action)?;
         let next_point = if !self.resolved_snap_points.is_empty() {
@@ -1431,7 +1785,7 @@ impl DrawerState {
         } else if !self.snap_points.is_empty() {
             self.snap_points.get(next_index).copied()
         } else {
-            Some(DrawerSnapPoint::Content)
+            None
         }?;
         self.set_snap_point(next_point, reason);
         Some(next_point)
@@ -1516,13 +1870,17 @@ impl DrawerState {
             return DrawerReleaseDecision::SpringBack;
         }
         let active_extent_px = self.active_extent_px();
+        let mut physics = self.physics;
+        if self.snap_to_sequential_points {
+            physics.skip_snap_points = false;
+        }
         let decision = evaluate_drag_release(DrawerDragReleaseInput {
             active_extent_px,
             drag_offset_px: self.drag_offset_px,
             velocity_px_per_ms,
             dismissible: self.dismissible,
             resolved_snaps: &self.resolved_snap_points,
-            physics: self.physics,
+            physics,
         });
 
         self.dragging = false;
@@ -1553,8 +1911,12 @@ impl DrawerState {
     }
 
     fn sync_lifecycle_policies(&mut self) {
-        let modal = self.is_modal();
-        self.lifecycle.sync_policies(modal, self.dismissible);
+        let effective_mode = self.effective_mode();
+        self.lifecycle.sync_policies(
+            effective_mode,
+            self.dismissible,
+            self.disable_pointer_dismissal,
+        );
     }
 
     fn active_extent_px(&self) -> f64 {
@@ -1704,6 +2066,68 @@ impl DrawerState {
             self.should_scale_background,
             progress,
             expand,
+        )
+    }
+
+    pub fn backdrop(&self) -> DrawerBackdropAttributes {
+        DrawerBackdropAttributes::new(self.relationships.backdrop_id().to_owned(), self.open)
+            .with_swiping(self.dragging)
+            .with_snap_points(self.has_snap_points())
+            .with_pointer_events_none(!self.open)
+    }
+
+    pub fn viewport(&self) -> DrawerViewportAttributes {
+        DrawerViewportAttributes::new(self.relationships.viewport_id().to_owned(), self.open)
+            .with_nested(self.is_nested())
+            .with_modal(self.is_modal())
+    }
+
+    pub fn popup(&self) -> DrawerPopupAttributes {
+        let swipe = self.swipe_direction();
+        DrawerPopupAttributes::new(
+            self.relationships.popup_id().to_owned(),
+            "dialog",
+            self.is_modal(),
+            self.relationships.title_id().to_owned(),
+            self.relationships.description_id().to_owned(),
+            self.open,
+            swipe.swipe_direction_str(),
+            swipe.swipe_axis_str(),
+        )
+        .with_swiping(self.dragging)
+        .with_expanded(self.is_expanded())
+        .with_nested(self.is_nested())
+        .with_nested_drawer_open(self.has_nested_open())
+        .with_snap_points(self.has_snap_points())
+        .with_snap_point(self.active_snap_point.map(|point| point.id()))
+        .with_nested_drawers(self.nested_open_count())
+    }
+
+    pub fn swipe_handle(&self, interactive: bool) -> DrawerSwipeHandleAttributes {
+        DrawerSwipeHandleAttributes::new(
+            self.relationships.swipe_handle_id().to_owned(),
+            interactive,
+            if self.open {
+                Some(self.relationships.popup_id().to_owned())
+            } else {
+                None
+            },
+            self.can_expand(),
+            self.can_collapse(),
+        )
+        .with_snap_point(self.active_snap_point.map(|point| point.id()))
+        .with_expanded(self.is_expanded())
+        .with_swiping(self.dragging)
+    }
+
+    pub fn indent(&self, active: bool) -> DrawerIndentAttributes {
+        DrawerIndentAttributes::new(self.relationships.indent_id().to_owned(), active)
+    }
+
+    pub fn indent_background(&self, active: bool) -> DrawerIndentBackgroundAttributes {
+        DrawerIndentBackgroundAttributes::new(
+            self.relationships.indent_background_id().to_owned(),
+            active,
         )
     }
 }

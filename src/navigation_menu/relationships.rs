@@ -9,7 +9,12 @@ pub struct NavigationMenuRelationships {
     list_id: String,
     track_id: String,
     indicator_id: String,
+    portal_id: String,
+    positioner_id: String,
+    popup_id: String,
     viewport_id: String,
+    arrow_id: String,
+    backdrop_id: String,
 }
 
 impl NavigationMenuRelationships {
@@ -19,7 +24,12 @@ impl NavigationMenuRelationships {
             list_id: scope.qualify("list"),
             track_id: scope.qualify("track"),
             indicator_id: scope.qualify("indicator"),
+            portal_id: scope.qualify("portal"),
+            positioner_id: scope.qualify("positioner"),
+            popup_id: scope.qualify("popup"),
             viewport_id: scope.qualify("viewport"),
+            arrow_id: scope.qualify("arrow"),
+            backdrop_id: scope.qualify("backdrop"),
             scope,
         }
     }
@@ -44,8 +54,28 @@ impl NavigationMenuRelationships {
         &self.indicator_id
     }
 
+    pub fn portal_id(&self) -> &str {
+        &self.portal_id
+    }
+
+    pub fn positioner_id(&self) -> &str {
+        &self.positioner_id
+    }
+
+    pub fn popup_id(&self) -> &str {
+        &self.popup_id
+    }
+
     pub fn viewport_id(&self) -> &str {
         &self.viewport_id
+    }
+
+    pub fn arrow_id(&self) -> &str {
+        &self.arrow_id
+    }
+
+    pub fn backdrop_id(&self) -> &str {
+        &self.backdrop_id
     }
 
     pub fn item_id(&self, value: &str) -> String {
@@ -54,6 +84,10 @@ impl NavigationMenuRelationships {
 
     pub fn trigger_id(&self, value: &str) -> String {
         self.scope.child("trigger").qualify(value)
+    }
+
+    pub fn icon_id(&self, value: &str) -> String {
+        self.scope.child("icon").qualify(value)
     }
 
     pub fn content_id(&self, value: &str) -> String {

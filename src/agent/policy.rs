@@ -83,6 +83,7 @@ pub enum ApprovalDecision {
 /// Explicit non-blocking turn lifecycle state for serialized agent operations.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[allow(clippy::large_enum_variant)]
 pub enum TurnState {
     #[default]
     Idle,

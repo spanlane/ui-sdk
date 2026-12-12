@@ -1,19 +1,25 @@
-use alloc::{
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{format, string::String, vec::Vec};
 
-use super::types::{ToastConfig, ToastPhase, ToastPosition, ToastType};
+use crate::foundation::shared::{data_presence_attr, format_compact_f64};
+
+use super::{
+    layout::{TOAST_CSS_VAR_FRONTMOST_HEIGHT, ToastRootStyleVars},
+    types::{
+        SwipeDirection, ToastConfig, ToastPosition, ToastPriority, ToastTransitionStatus, ToastType,
+    },
+};
 
 /// Pure attribute publisher for the landmark `ToastViewport` element.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToastViewportAttrs {
     pub role: &'static str,
-    pub aria_label: String,
     pub tabindex: &'static str,
+    pub aria_live: &'static str,
+    pub aria_atomic: &'static str,
+    pub aria_relevant: &'static str,
+    pub aria_label: String,
     pub dir: String,
-    pub data_expanded: &'static str,
+    pub data_expanded: Option<&'static str>,
     pub data_position: &'static str,
     pub data_x_position: &'static str,
     pub data_y_position: &'static str,
@@ -43,45 +49,23 @@ impl ToastViewportAttrs {
     ) -> Self {
         let mut styles = Vec::new();
         if let Some(h) = front_toast_height.filter(|h| h.is_finite() && *h > 0.0) {
-            styles.push(format!("--front-toast-height: {h}px;"));
-        } else {
-            styles.push("--front-toast-height: auto;".to_string());
-        }
-        styles.push(format!("--width: {}px;", config.width));
-        styles.push(format!("--gap: {}px;", config.gap));
-        if let Some(ref top) = config.offset.top {
-            styles.push(format!("--offset-top: {top};"));
-        }
-        if let Some(ref right) = config.offset.right {
-            styles.push(format!("--offset-right: {right};"));
-        }
-        if let Some(ref bottom) = config.offset.bottom {
-            styles.push(format!("--offset-bottom: {bottom};"));
-        }
-        if let Some(ref left) = config.offset.left {
-            styles.push(format!("--offset-left: {left};"));
-        }
-        if let Some(ref top) = config.mobile_offset.top {
-            styles.push(format!("--mobile-offset-top: {top};"));
-        }
-        if let Some(ref right) = config.mobile_offset.right {
-            styles.push(format!("--mobile-offset-right: {right};"));
-        }
-        if let Some(ref bottom) = config.mobile_offset.bottom {
-            styles.push(format!("--mobile-offset-bottom: {bottom};"));
-        }
-        if let Some(ref left) = config.mobile_offset.left {
-            styles.push(format!("--mobile-offset-left: {left};"));
+            styles.push(format!(
+                "{TOAST_CSS_VAR_FRONTMOST_HEIGHT}: {}px;",
+                format_compact_f64(h)
+            ));
         }
 
         Self {
             role: "region",
+            tabindex: "-1",
+            aria_live: "polite",
+            aria_atomic: "false",
+            aria_relevant: "additions text",
             aria_label: config
                 .container_aria_label
                 .replace("{hotkey}", &config.hotkey),
-            tabindex: "-1",
             dir: dir.into(),
-            data_expanded: if expanded { "true" } else { "false" },
+            data_expanded: data_presence_attr(expanded),
             data_position: position.as_str(),
             data_x_position: position.x_str(),
             data_y_position: position.y_str(),
@@ -95,104 +79,147 @@ impl ToastViewportAttrs {
     }
 }
 
+/// Pure attribute publisher for the `ToastContent` container element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToastContentAttrs {
+    pub data_expanded: Option<&'static str>,
+    pub data_behind: Option<&'static str>,
+}
+
+impl ToastContentAttrs {
+    #[inline]
+    pub const fn new(expanded: bool, behind: bool) -> Self {
+        Self {
+            data_expanded: data_presence_attr(expanded),
+            data_behind: data_presence_attr(behind),
+        }
+    }
+}
+
+/// Input parameters for constructing [`ToastRootAttrs`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToastRootAttrsInput {
+    pub toast_type: ToastType,
+    pub priority: ToastPriority,
+    pub transition_status: ToastTransitionStatus,
+    pub dom_index: usize,
+    pub visible_index: Option<usize>,
+    pub offset_y: f64,
+    pub height: Option<f64>,
+    pub expanded: bool,
+    pub focused: bool,
+    pub limited: bool,
+    pub swiping: bool,
+    pub swipe_direction: Option<SwipeDirection>,
+    pub swipe_movement_x: f64,
+    pub swipe_movement_y: f64,
+    pub aria_labelledby: Option<String>,
+    pub aria_describedby: Option<String>,
+    pub test_id: Option<String>,
+}
+
+impl Default for ToastRootAttrsInput {
+    fn default() -> Self {
+        Self {
+            toast_type: ToastType::Default,
+            priority: ToastPriority::Low,
+            transition_status: ToastTransitionStatus::Active,
+            dom_index: 0,
+            visible_index: Some(0),
+            offset_y: 0.0,
+            height: None,
+            expanded: false,
+            focused: false,
+            limited: false,
+            swiping: false,
+            swipe_direction: None,
+            swipe_movement_x: 0.0,
+            swipe_movement_y: 0.0,
+            aria_labelledby: None,
+            aria_describedby: None,
+            test_id: None,
+        }
+    }
+}
+
 /// Pure attribute publisher for an individual `ToastRoot` card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToastRootAttrs {
     pub role: &'static str,
-    pub aria_live: &'static str,
-    pub aria_atomic: &'static str,
-    pub data_state: &'static str,
+    pub tabindex: &'static str,
+    pub aria_modal: &'static str,
+    pub aria_labelledby: Option<String>,
+    pub aria_describedby: Option<String>,
+    pub aria_hidden: Option<&'static str>,
+    pub inert: Option<&'static str>,
     pub data_type: &'static str,
-    pub data_visible: &'static str,
-    pub data_front: &'static str,
-    pub data_expanded: &'static str,
-    pub data_dismissible: &'static str,
-    pub data_position: &'static str,
-    pub data_x_position: &'static str,
-    pub data_y_position: &'static str,
-    pub data_swipe_out: &'static str,
-    pub data_index: String,
+    pub data_expanded: Option<&'static str>,
+    pub data_limited: Option<&'static str>,
+    pub data_swiping: Option<&'static str>,
+    pub data_starting_style: Option<&'static str>,
+    pub data_ending_style: Option<&'static str>,
+    pub data_swipe_direction: Option<&'static str>,
     pub data_testid: Option<String>,
+    pub style: String,
 }
 
 impl ToastRootAttrs {
-    pub fn new(
-        toast_type: ToastType,
-        phase: ToastPhase,
-        index: usize,
-        visible_limit: usize,
-        test_id: Option<String>,
-    ) -> Self {
-        Self::with_options(toast_type, phase, index, visible_limit, test_id, false)
-    }
+    pub fn from_input(input: &ToastRootAttrsInput) -> Self {
+        let is_high_priority = input.priority == ToastPriority::High;
+        let is_starting = input.transition_status == ToastTransitionStatus::Starting;
+        let is_ending = input.transition_status == ToastTransitionStatus::Ending;
+        let toast_index = if is_ending {
+            input.dom_index
+        } else {
+            input.visible_index.unwrap_or(input.dom_index)
+        };
 
-    pub fn with_options(
-        toast_type: ToastType,
-        phase: ToastPhase,
-        index: usize,
-        visible_limit: usize,
-        test_id: Option<String>,
-        expanded: bool,
-    ) -> Self {
-        Self::with_options_and_position(
-            toast_type,
-            phase,
-            index,
-            visible_limit,
-            test_id,
-            expanded,
-            ToastPosition::BottomRight,
-        )
-    }
-
-    pub fn with_options_and_position(
-        toast_type: ToastType,
-        phase: ToastPhase,
-        index: usize,
-        visible_limit: usize,
-        test_id: Option<String>,
-        expanded: bool,
-        position: ToastPosition,
-    ) -> Self {
-        let (role, aria_live) = match toast_type {
-            ToastType::Warning | ToastType::Error => ("alert", "assertive"),
-            _ => ("status", "polite"),
+        let style_vars = ToastRootStyleVars {
+            index: toast_index,
+            offset_y: input.offset_y,
+            height: input.height,
+            swipe_movement_x: input.swipe_movement_x,
+            swipe_movement_y: input.swipe_movement_y,
         };
 
         Self {
-            role,
-            aria_live,
-            aria_atomic: "true",
-            data_state: phase.as_state_str(),
-            data_type: toast_type.as_str(),
-            data_visible: if index < visible_limit {
-                "true"
+            role: if is_high_priority {
+                "alertdialog"
             } else {
-                "false"
+                "dialog"
             },
-            data_front: if index == 0 { "true" } else { "false" },
-            data_expanded: if expanded { "true" } else { "false" },
-            data_dismissible: if toast_type == ToastType::Loading {
-                "false"
-            } else {
-                "true"
-            },
-            data_position: position.as_str(),
-            data_x_position: position.x_str(),
-            data_y_position: position.y_str(),
-            data_swipe_out: "false",
-            data_index: index.to_string(),
-            data_testid: test_id,
+            tabindex: "0",
+            aria_modal: "false",
+            aria_labelledby: input.aria_labelledby.clone(),
+            aria_describedby: input.aria_describedby.clone(),
+            aria_hidden: (is_high_priority && !input.focused).then_some("true"),
+            inert: data_presence_attr(input.limited),
+            data_type: input.toast_type.as_str(),
+            data_expanded: data_presence_attr(input.expanded),
+            data_limited: data_presence_attr(input.limited),
+            data_swiping: data_presence_attr(input.swiping),
+            data_starting_style: data_presence_attr(is_starting),
+            data_ending_style: data_presence_attr(is_ending),
+            data_swipe_direction: input.swipe_direction.map(|d| d.as_base_str()),
+            data_testid: input.test_id.clone(),
+            style: style_vars.to_style_string(),
         }
     }
 
     pub fn with_expanded(mut self, expanded: bool) -> Self {
-        self.data_expanded = if expanded { "true" } else { "false" };
+        self.data_expanded = data_presence_attr(expanded);
         self
     }
 
-    pub fn with_dismissible(mut self, dismissible: bool) -> Self {
-        self.data_dismissible = if dismissible { "true" } else { "false" };
+    pub fn with_limited(mut self, limited: bool) -> Self {
+        self.data_limited = data_presence_attr(limited);
+        self.inert = data_presence_attr(limited);
+        self
+    }
+
+    pub fn with_swiping(mut self, swiping: bool, direction: Option<SwipeDirection>) -> Self {
+        self.data_swiping = data_presence_attr(swiping);
+        self.data_swipe_direction = direction.map(|d| d.as_base_str());
         self
     }
 }
@@ -201,14 +228,20 @@ impl ToastRootAttrs {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToastActionAttrs {
     pub r#type: &'static str,
-    pub aria_label: String,
+    pub aria_label: Option<String>,
+    pub data_type: &'static str,
 }
 
 impl ToastActionAttrs {
-    pub fn new(alt_text: String) -> Self {
+    pub fn new(alt_text: Option<String>) -> Self {
+        Self::with_type(alt_text, ToastType::Default)
+    }
+
+    pub fn with_type(alt_text: Option<String>, toast_type: ToastType) -> Self {
         Self {
             r#type: "button",
-            aria_label: alt_text,
+            aria_label: alt_text.filter(|s| !s.is_empty()),
+            data_type: toast_type.as_str(),
         }
     }
 }
@@ -218,20 +251,26 @@ impl ToastActionAttrs {
 pub struct ToastCloseAttrs {
     pub r#type: &'static str,
     pub aria_label: String,
-    pub data_toast_announce_exclude: &'static str,
+    pub aria_hidden: Option<&'static str>,
+    pub data_type: &'static str,
 }
 
 impl ToastCloseAttrs {
     pub fn new(config: &ToastConfig) -> Self {
+        Self::with_state(config, ToastType::Default, false, false)
+    }
+
+    pub fn with_state(
+        config: &ToastConfig,
+        toast_type: ToastType,
+        expanded: bool,
+        has_focus: bool,
+    ) -> Self {
         Self {
             r#type: "button",
             aria_label: config.close_button_aria_label.clone(),
-            data_toast_announce_exclude: "true",
+            aria_hidden: (!expanded && !has_focus).then_some("true"),
+            data_type: toast_type.as_str(),
         }
-    }
-
-    #[inline]
-    pub fn announce_exclude(&self) -> bool {
-        self.data_toast_announce_exclude == "true"
     }
 }

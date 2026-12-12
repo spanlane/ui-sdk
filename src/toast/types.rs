@@ -10,11 +10,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::kernel::PreventableEvent;
 
-pub const TOAST_PARTS: [ToastPart; 8] = [
+pub const TOAST_PARTS: [ToastPart; 9] = [
     ToastPart::Provider,
     ToastPart::Portal,
     ToastPart::Viewport,
     ToastPart::Root,
+    ToastPart::Content,
     ToastPart::Title,
     ToastPart::Description,
     ToastPart::Action,
@@ -28,6 +29,7 @@ pub enum ToastPart {
     Portal,
     Viewport,
     Root,
+    Content,
     Title,
     Description,
     Action,
@@ -41,6 +43,7 @@ impl ToastPart {
             Self::Portal => "portal",
             Self::Viewport => "viewport",
             Self::Root => "root",
+            Self::Content => "content",
             Self::Title => "title",
             Self::Description => "description",
             Self::Action => "action",
@@ -82,6 +85,44 @@ impl ToastType {
             Self::Warning => "warning",
             Self::Error => "error",
             Self::Loading => "loading",
+        }
+    }
+}
+
+/// Announcement priority level for a toast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum ToastPriority {
+    #[default]
+    Low,
+    High,
+}
+
+impl ToastPriority {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::High => "high",
+        }
+    }
+}
+
+/// Transition lifecycle status of a toast card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum ToastTransitionStatus {
+    #[default]
+    Starting,
+    Active,
+    Ending,
+}
+
+impl ToastTransitionStatus {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Active => "active",
+            Self::Ending => "ending",
         }
     }
 }
@@ -207,6 +248,15 @@ impl SwipeDirection {
             Self::Top => "top",
             Self::Right => "right",
             Self::Bottom => "bottom",
+            Self::Left => "left",
+        }
+    }
+
+    pub const fn as_base_str(&self) -> &'static str {
+        match self {
+            Self::Top => "up",
+            Self::Right => "right",
+            Self::Bottom => "down",
             Self::Left => "left",
         }
     }
@@ -392,22 +442,22 @@ impl ToastConfig {
 impl Default for ToastConfig {
     fn default() -> Self {
         Self {
-            duration: Duration::from_millis(4000),
+            duration: Duration::from_millis(5000),
             position: ToastPosition::BottomRight,
-            hotkey: "F8".to_string(),
-            swipe_threshold: 45.0,
+            hotkey: "F6".to_string(),
+            swipe_threshold: 40.0,
             visible_toasts: 3,
             gap: 14.0,
             width: 356.0,
             pause_when_page_is_hidden: true,
             close_button: true,
             expand: false,
-            container_aria_label: "Notifications ({hotkey})".to_string(),
+            container_aria_label: "Notifications".to_string(),
             close_button_aria_label: "Close notification".to_string(),
             dir: ToastDirection::Auto,
             offset: ToastOffset::default(),
             mobile_offset: ToastOffset::uniform("16px"),
-            swipe_directions: None,
+            swipe_directions: Some(vec![SwipeDirection::Bottom, SwipeDirection::Right]),
             class_names: ToastClassNames::default(),
         }
     }

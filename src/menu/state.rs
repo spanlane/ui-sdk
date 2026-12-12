@@ -588,14 +588,14 @@ impl SubmenuIntentMachine {
     fn is_moving_toward_target(&self, prev: Point2D, next: Point2D) -> bool {
         let min = self.config.min_progress_px;
         let forward = match self.side {
-            PlacementSide::Right => (next.x - prev.x) >= min,
-            PlacementSide::Left => (prev.x - next.x) >= min,
+            PlacementSide::Right | PlacementSide::InlineEnd => (next.x - prev.x) >= min,
+            PlacementSide::Left | PlacementSide::InlineStart => (prev.x - next.x) >= min,
             PlacementSide::Bottom => (next.y - prev.y) >= min,
             PlacementSide::Top => (prev.y - next.y) >= min,
         };
         let backward = match self.side {
-            PlacementSide::Right => (prev.x - next.x) >= min,
-            PlacementSide::Left => (next.x - prev.x) >= min,
+            PlacementSide::Right | PlacementSide::InlineEnd => (prev.x - next.x) >= min,
+            PlacementSide::Left | PlacementSide::InlineStart => (next.x - prev.x) >= min,
             PlacementSide::Bottom => (prev.y - next.y) >= min,
             PlacementSide::Top => (next.y - prev.y) >= min,
         };

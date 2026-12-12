@@ -1,7 +1,8 @@
 use alloc::borrow::Cow;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PortalHost {
+    #[default]
     Default,
     Inline,
     Named(Cow<'static, str>),
@@ -53,11 +54,5 @@ impl PortalHost {
 
     pub fn as_str(&self) -> &str {
         self.host_attr_value()
-    }
-}
-
-impl Default for PortalHost {
-    fn default() -> Self {
-        Self::Default
     }
 }

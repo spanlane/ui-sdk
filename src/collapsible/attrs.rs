@@ -303,7 +303,8 @@ mod tests {
 
     #[test]
     fn resolve_collapsible_content_mount_all_16_combinations() {
-        let cases: [(bool, bool, bool, bool, bool, Option<&'static str>); 16] = [
+        type MountCase = (bool, bool, bool, bool, bool, Option<&'static str>);
+        let cases: [MountCase; 16] = [
             // (is_open, is_presence_mounted, force_mount, hidden_until_found, expected_render, expected_hidden)
             (false, false, false, false, false, None),
             (false, false, false, true, true, Some("until-found")),
