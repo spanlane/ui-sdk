@@ -1,11 +1,18 @@
 use alloc::{string::String, vec};
 use core::{ops::Deref, time::Duration};
 
-use crate::{foundation::overlay::Point2D, kernel::PreventableEvent};
+use crate::{
+    foundation::overlay::{
+        FloatingArrowPosition, FloatingCollisionAvoidance, FloatingPositionMethod, PlacementAlign,
+        PlacementSide, Point2D,
+    },
+    kernel::PreventableEvent,
+};
 
 use super::{
     attrs::{
-        ToastActionAttrs, ToastCloseAttrs, ToastContentAttrs, ToastRootAttrs, ToastRootAttrsInput,
+        ToastActionAttrs, ToastArrowAttrs, ToastCloseAttrs, ToastContentAttrs,
+        ToastPositionerAttrs, ToastPositionerAttrsInput, ToastRootAttrs, ToastRootAttrsInput,
         ToastViewportAttrs,
     },
     gesture::{SwipeAction, SwipeGestureReducer, SwipeReducerConfig, apply_directional_damping},
@@ -13,7 +20,8 @@ use super::{
     state::{ToastQueue, ToastQueueItem},
     types::{
         SwipeDirection, TOAST_PARTS, ToastActionEvent, ToastClassNames, ToastConfig, ToastId,
-        ToastPart, ToastPhase, ToastPosition, ToastPriority, ToastTransitionStatus, ToastType,
+        ToastPart, ToastPhase, ToastPosition, ToastPositionerConfig, ToastPositionerResolved,
+        ToastPriority, ToastTransitionStatus, ToastType,
     },
 };
 
@@ -64,10 +72,14 @@ fn toast_class_names_default_to_unstyled_empty_strings() {
 
 #[test]
 fn toast_parts_defaults_and_swipe_direction_base_strings() {
-    assert_eq!(TOAST_PARTS.len(), 9);
+    assert_eq!(TOAST_PARTS.len(), 11);
     assert!(TOAST_PARTS.contains(&ToastPart::Content));
+    assert!(TOAST_PARTS.contains(&ToastPart::Positioner));
+    assert!(TOAST_PARTS.contains(&ToastPart::Arrow));
     assert_eq!(ToastPart::Content.as_str(), "content");
     assert_eq!(ToastPart::Portal.as_str(), "portal");
+    assert_eq!(ToastPart::Positioner.as_str(), "positioner");
+    assert_eq!(ToastPart::Arrow.as_str(), "arrow");
     assert_eq!(ToastPart::Close.as_str(), "close");
 
     assert_eq!(ToastPriority::default(), ToastPriority::Low);
@@ -647,4 +659,139 @@ fn toast_queue_toaster_id_filtered_visibility_and_loading_update_transition() {
     assert!(back_to_loading.updated);
     assert!(!back_to_loading.should_arm_timer);
     assert_eq!(back_to_loading.generation, 2);
+}
+
+#[test]
+fn toast_positioner_config_three_tier_precedence_and_defaults() {
+    // Neither prop nor toast config -> concrete defaults.
+    let empty = ToastPositionerConfig::default();
+    let defaults = ToastPositionerConfig::resolve_with_override(&empty, None);
+    assert_eq!(defaults, ToastPositionerResolved::default());
+    assert_eq!(defaults.anchor, None);
+    assert_eq!(defaults.position_method, FloatingPositionMethod::Absolute);
+    assert_eq!(defaults.side, PlacementSide::Top);
+    assert_eq!(defaults.align, PlacementAlign::Center);
+    assert_eq!(defaults.side_offset, 0.0);
+    assert_eq!(defaults.align_offset, 0.0);
+    assert_eq!(defaults.collision_boundary, None);
+    assert_eq!(defaults.collision_padding, 5.0);
+    assert_eq!(defaults.arrow_padding, 5.0);
+    assert!(!defaults.sticky);
+    assert!(!defaults.disable_anchor_tracking);
+    assert_eq!(defaults.collision_avoidance, FloatingCollisionAvoidance::popup());
+
+    // Unset prop inherits toast config.
+    let toast_cfg = ToastPositionerConfig::new()
+        .with_anchor("save-btn")
+        .with_position_method(FloatingPositionMethod::Fixed)
+        .with_side(PlacementSide::Bottom)
+        .with_align(PlacementAlign::Start)
+        .with_side_offset(12.0)
+        .with_align_offset(4.0)
+        .with_collision_boundary("main-scroll")
+        .with_collision_padding(16.0)
+        .with_arrow_padding(8.0)
+        .with_sticky(true)
+        .with_disable_anchor_tracking(true)
+        .with_collision_avoidance(FloatingCollisionAvoidance::shift_only());
+
+    let inherited = ToastPositionerConfig::resolve_with_override(&empty, Some(&toast_cfg));
+    assert_eq!(inherited.anchor.as_deref(), Some("save-btn"));
+    assert_eq!(inherited.position_method, FloatingPositionMethod::Fixed);
+    assert_eq!(inherited.side, PlacementSide::Bottom);
+    assert_eq!(inherited.align, PlacementAlign::Start);
+    assert_eq!(inherited.side_offset, 12.0);
+    assert_eq!(inherited.align_offset, 4.0);
+    assert_eq!(inherited.collision_boundary.as_deref(), Some("main-scroll"));
+    assert_eq!(inherited.collision_padding, 16.0);
+    assert_eq!(inherited.arrow_padding, 8.0);
+    assert!(inherited.sticky);
+    assert!(inherited.disable_anchor_tracking);
+    assert_eq!(
+        inherited.collision_avoidance,
+        FloatingCollisionAvoidance::shift_only()
+    );
+
+    // Explicit prop overrides toast config while unset props still inherit.
+    let prop_override = ToastPositionerConfig::new()
+        .with_side(PlacementSide::Right)
+        .with_side_offset(6.0)
+        .with_sticky(false);
+    let merged = toast_cfg.resolve_with(&prop_override);
+    assert_eq!(merged.anchor.as_deref(), Some("save-btn"));
+    assert_eq!(merged.side, PlacementSide::Right);
+    assert_eq!(merged.align, PlacementAlign::Start);
+    assert_eq!(merged.side_offset, 6.0);
+    assert_eq!(merged.align_offset, 4.0);
+    assert!(!merged.sticky);
+    assert!(merged.disable_anchor_tracking);
+}
+
+#[test]
+fn toast_positioner_and_arrow_attrs() {
+    let starting = ToastPositionerAttrs::from_input(&ToastPositionerAttrsInput {
+        side: PlacementSide::Bottom,
+        align: PlacementAlign::End,
+        anchor_hidden: true,
+        toast_index: 2,
+        transition_status: ToastTransitionStatus::Starting,
+        floating_style: Some(String::from("position: absolute; top: 0px; left: 0px;")),
+    });
+    assert_eq!(starting.role, "presentation");
+    assert_eq!(starting.data_side, "bottom");
+    assert_eq!(starting.data_align, "end");
+    assert_eq!(starting.data_anchor_hidden, Some(""));
+    assert_eq!(starting.toast_index, 2);
+    assert!(starting.is_starting);
+    assert!(starting.style.contains("--toast-index: 2;"));
+    assert!(starting.style.contains("transition: none;"));
+    assert!(starting.style.contains("position: absolute; top: 0px; left: 0px;"));
+    assert!(!starting.style.contains("data-starting-style"));
+    assert!(!starting.style.contains("data-ending-style"));
+
+    let active = ToastPositionerAttrs::from_input(&ToastPositionerAttrsInput {
+        side: PlacementSide::Top,
+        align: PlacementAlign::Center,
+        anchor_hidden: false,
+        toast_index: 0,
+        transition_status: ToastTransitionStatus::Active,
+        floating_style: None,
+    });
+    assert_eq!(active.data_anchor_hidden, None);
+    assert!(!active.is_starting);
+    assert_eq!(active.style, "--toast-index: 0;");
+    assert!(!active.style.contains("transition: none;"));
+
+    let ending = ToastPositionerAttrs::from_input(&ToastPositionerAttrsInput {
+        toast_index: 3,
+        transition_status: ToastTransitionStatus::Ending,
+        ..ToastPositionerAttrsInput::default()
+    });
+    assert!(!ending.is_starting);
+    assert_eq!(ending.style, "--toast-index: 3;");
+
+    let centered_arrow = ToastArrowAttrs::from_arrow_position(
+        PlacementSide::Top,
+        PlacementAlign::Center,
+        FloatingArrowPosition::new(Some(24.0), None, false),
+    );
+    assert_eq!(centered_arrow.aria_hidden, "true");
+    assert_eq!(centered_arrow.data_side, "top");
+    assert_eq!(centered_arrow.data_align, "center");
+    assert_eq!(centered_arrow.data_uncentered, None);
+    assert_eq!(centered_arrow.style, "position: absolute; left: 24px;");
+
+    let clamped_arrow = ToastArrowAttrs::from_arrow_position(
+        PlacementSide::Left,
+        PlacementAlign::Start,
+        FloatingArrowPosition::new(Some(10.5), Some(18.0), false).with_uncentered(true),
+    );
+    assert_eq!(clamped_arrow.aria_hidden, "true");
+    assert_eq!(clamped_arrow.data_side, "left");
+    assert_eq!(clamped_arrow.data_align, "start");
+    assert_eq!(clamped_arrow.data_uncentered, Some(""));
+    assert_eq!(
+        clamped_arrow.style,
+        "position: absolute; left: 10.5px; top: 18px;"
+    );
 }

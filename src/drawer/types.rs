@@ -10,7 +10,7 @@ use crate::{
     kernel::{KeyModifiers, NavKey},
 };
 
-pub const DRAWER_PARTS: [DrawerPart; 16] = [
+pub const DRAWER_PARTS: [DrawerPart; 17] = [
     DrawerPart::Provider,
     DrawerPart::Root,
     DrawerPart::Trigger,
@@ -20,6 +20,7 @@ pub const DRAWER_PARTS: [DrawerPart; 16] = [
     DrawerPart::Viewport,
     DrawerPart::Popup,
     DrawerPart::Content,
+    DrawerPart::SwipeArea,
     DrawerPart::SwipeHandle,
     DrawerPart::Title,
     DrawerPart::Description,
@@ -41,6 +42,7 @@ pub enum DrawerPart {
     Viewport,
     Popup,
     Content,
+    SwipeArea,
     SwipeHandle,
     Title,
     Description,
@@ -62,6 +64,7 @@ impl DrawerPart {
             Self::Viewport => "viewport",
             Self::Popup => "popup",
             Self::Content => "content",
+            Self::SwipeArea => "swipe-area",
             Self::SwipeHandle => "swipe-handle",
             Self::Title => "title",
             Self::Description => "description",
@@ -200,6 +203,24 @@ impl DrawerSwipeDirection {
 
     pub const fn expand_sign(self) -> f64 {
         -self.dismiss_sign()
+    }
+
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::Down => Self::Up,
+            Self::Up => Self::Down,
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+
+    /// CSS `touch-action` value allowing perpendicular scrolling while reserving
+    /// the swipe axis for edge drag gestures.
+    pub const fn touch_action_str(self) -> &'static str {
+        match self {
+            Self::Down | Self::Up => "pan-x",
+            Self::Left | Self::Right => "pan-y",
+        }
     }
 }
 

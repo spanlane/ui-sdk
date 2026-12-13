@@ -10,18 +10,21 @@ use crate::{
 };
 
 use super::{
-    AXIS_LOCK_BIAS, AXIS_LOCK_SLOP, DRAWER_CONTENT_DATA_ATTR, DRAWER_CSS_VAR_FRONTMOST_HEIGHT,
-    DRAWER_CSS_VAR_HEIGHT, DRAWER_CSS_VAR_NESTED_DRAWERS, DRAWER_CSS_VAR_SNAP_POINT_OFFSET,
-    DRAWER_CSS_VAR_SWIPE_MOVEMENT_X, DRAWER_CSS_VAR_SWIPE_MOVEMENT_Y,
-    DRAWER_CSS_VAR_SWIPE_PROGRESS, DRAWER_CSS_VAR_SWIPE_STRENGTH, DrawerCloseFocusPolicy,
-    DrawerDef, DrawerDirection, DrawerDragPhysics, DrawerDragReleaseInput, DrawerHandleAction,
-    DrawerHandleKeyIntent, DrawerMode, DrawerOpenChangeReason, DrawerOpenFocusPolicy,
-    DrawerOutletAttributes, DrawerPart, DrawerReleaseDecision, DrawerSnapContext, DrawerSnapPoint,
-    DrawerSnapPointChangeReason, DrawerState, DrawerSwipeDirection, DrawerVelocityTracker,
-    REVERSE_CANCEL_THRESHOLD, choose_snap_target, compute_snap_swipe_progress,
+    AXIS_LOCK_BIAS, AXIS_LOCK_SLOP, DEFAULT_SWIPE_OPEN_RATIO, DRAWER_CONTENT_DATA_ATTR,
+    DRAWER_CSS_VAR_FRONTMOST_HEIGHT, DRAWER_CSS_VAR_HEIGHT, DRAWER_CSS_VAR_NESTED_DRAWERS,
+    DRAWER_CSS_VAR_SNAP_POINT_OFFSET, DRAWER_CSS_VAR_SWIPE_MOVEMENT_X,
+    DRAWER_CSS_VAR_SWIPE_MOVEMENT_Y, DRAWER_CSS_VAR_SWIPE_PROGRESS, DRAWER_CSS_VAR_SWIPE_STRENGTH,
+    DRAWER_PARTS, DrawerCloseFocusPolicy, DrawerDef, DrawerDirection, DrawerDragPhysics,
+    DrawerDragReleaseInput, DrawerHandleAction, DrawerHandleKeyIntent, DrawerMode,
+    DrawerOpenChangeReason, DrawerOpenFocusPolicy, DrawerOutletAttributes, DrawerPart,
+    DrawerReleaseDecision, DrawerSnapContext, DrawerSnapPoint, DrawerSnapPointChangeReason,
+    DrawerState, DrawerSwipeDirection, DrawerVelocityTracker, FALLBACK_SWIPE_OPEN_THRESHOLD,
+    MIN_SWIPE_START_DISTANCE, REVERSE_CANCEL_THRESHOLD, SWIPE_OPEN_VELOCITY_THRESHOLD,
+    SwipeOpenFrame, choose_snap_target, compute_snap_swipe_progress, compute_swipe_open_movement,
     compute_swipe_progress, compute_swipe_release_strength, evaluate_drag_release,
-    find_snap_index, get_snap_point_swipe_movement, is_at_dismiss_edge, is_snap_at_or_below,
-    resolve_snap_points, rubber_band, rubber_band_dampen, rubber_band_inverse, rubber_band_slope,
+    evaluate_swipe_open_release, find_snap_index, get_snap_point_swipe_movement,
+    is_at_dismiss_edge, is_snap_at_or_below, resolve_snap_points, resolve_swipe_open_threshold,
+    rubber_band, rubber_band_dampen, rubber_band_inverse, rubber_band_slope,
     should_skip_popup_height_update, should_yield_cross_axis,
     should_yield_cross_axis_for_direction, step_snap_index,
 };
@@ -1202,4 +1205,146 @@ fn relationships_presence_only_attrs_and_css_vars() {
     let indent_bg_inactive = state.indent_background(false);
     assert_eq!(indent_bg_inactive.data_active(), None);
     assert_eq!(indent_bg_inactive.data_inactive(), Some(""));
+}
+
+#[test]
+fn drawer_swipe_area_parts_directions_and_attributes() {
+    assert_eq!(DRAWER_PARTS.len(), 17);
+    assert!(DRAWER_PARTS.contains(&DrawerPart::SwipeArea));
+    assert_eq!(DrawerPart::SwipeArea.as_str(), "swipe-area");
+
+    assert_eq!(DrawerSwipeDirection::Down.opposite(), DrawerSwipeDirection::Up);
+    assert_eq!(DrawerSwipeDirection::Up.opposite(), DrawerSwipeDirection::Down);
+    assert_eq!(DrawerSwipeDirection::Left.opposite(), DrawerSwipeDirection::Right);
+    assert_eq!(DrawerSwipeDirection::Right.opposite(), DrawerSwipeDirection::Left);
+
+    assert_eq!(DrawerSwipeDirection::Down.touch_action_str(), "pan-x");
+    assert_eq!(DrawerSwipeDirection::Up.touch_action_str(), "pan-x");
+    assert_eq!(DrawerSwipeDirection::Left.touch_action_str(), "pan-y");
+    assert_eq!(DrawerSwipeDirection::Right.touch_action_str(), "pan-y");
+
+    assert_eq!(DEFAULT_SWIPE_OPEN_RATIO, 0.5);
+    assert_eq!(MIN_SWIPE_START_DISTANCE, 1.0);
+    assert_eq!(SWIPE_OPEN_VELOCITY_THRESHOLD, 0.1);
+    assert_eq!(FALLBACK_SWIPE_OPEN_THRESHOLD, 40.0);
+
+    let closed_state = DrawerState::new(ScopeHandle::root("drawer"), DrawerDef::new(), false);
+    assert_eq!(
+        closed_state.relationships().swipe_area_id(),
+        closed_state.relationships().scope().qualify("swipe-area")
+    );
+
+    let closed_area = closed_state.swipe_area(DrawerSwipeDirection::Up, false, false);
+    assert_eq!(closed_area.id(), closed_state.relationships().swipe_area_id());
+    assert_eq!(closed_area.role(), "presentation");
+    assert_eq!(closed_area.aria_hidden(), "true");
+    assert_eq!(closed_area.data_open(), None);
+    assert_eq!(closed_area.data_closed(), Some(""));
+    assert_eq!(closed_area.data_swiping(), None);
+    assert_eq!(closed_area.data_swipe_direction(), "up");
+    assert_eq!(closed_area.data_disabled(), None);
+    assert_eq!(closed_area.touch_action(), "pan-x");
+    assert!(!closed_area.pointer_events_none());
+    assert!(closed_area.is_enabled());
+
+    let disabled_area = closed_state.swipe_area(DrawerSwipeDirection::Right, false, true);
+    assert_eq!(disabled_area.data_disabled(), Some(""));
+    assert_eq!(disabled_area.touch_action(), "pan-y");
+    assert!(disabled_area.pointer_events_none());
+    assert!(!disabled_area.is_enabled());
+
+    let open_state = DrawerState::new(ScopeHandle::root("drawer"), DrawerDef::new(), true);
+    let open_idle = open_state.swipe_area(DrawerSwipeDirection::Up, false, false);
+    assert_eq!(open_idle.data_open(), Some(""));
+    assert_eq!(open_idle.data_closed(), None);
+    assert!(open_idle.pointer_events_none());
+
+    // Remains pointer-interactive while actively swiping open unless disabled.
+    let open_swiping = open_state.swipe_area(DrawerSwipeDirection::Up, true, false);
+    assert_eq!(open_swiping.data_swiping(), Some(""));
+    assert!(!open_swiping.pointer_events_none());
+
+    let open_swiping_disabled = open_state.swipe_area(DrawerSwipeDirection::Up, true, true);
+    assert_eq!(open_swiping_disabled.data_disabled(), Some(""));
+    assert!(open_swiping_disabled.pointer_events_none());
+}
+
+#[test]
+fn swipe_open_movement_all_four_directions_and_overshoot_damping() {
+    // Bottom drawer (dismiss = Down): starts at +400px, opens toward 0px, overshoots to -sqrt(overshoot).
+    let down_mid = compute_swipe_open_movement(100.0, 400.0, DrawerSwipeDirection::Down);
+    assert_eq!(
+        down_mid,
+        SwipeOpenFrame {
+            movement_x: 0.0,
+            movement_y: 300.0,
+            open_progress: 0.25,
+            backdrop_progress: 0.75,
+        }
+    );
+    let down_over = compute_swipe_open_movement(416.0, 400.0, DrawerSwipeDirection::Down);
+    assert_eq!(down_over.movement_x, 0.0);
+    assert!((down_over.movement_y - (-4.0)).abs() < 1e-6);
+    assert_eq!(down_over.open_progress, 1.0);
+    assert_eq!(down_over.backdrop_progress, 0.0);
+
+    // Top drawer (dismiss = Up): starts at -300px, opens toward 0px, overshoots to +sqrt(overshoot).
+    let up_mid = compute_swipe_open_movement(150.0, 300.0, DrawerSwipeDirection::Up);
+    assert_eq!(up_mid.movement_x, 0.0);
+    assert!((up_mid.movement_y - (-150.0)).abs() < 1e-6);
+    assert_eq!(up_mid.open_progress, 0.5);
+    assert_eq!(up_mid.backdrop_progress, 0.5);
+    let up_over = compute_swipe_open_movement(309.0, 300.0, DrawerSwipeDirection::Up);
+    assert!((up_over.movement_y - 3.0).abs() < 1e-6);
+
+    // Left drawer (dismiss = Left): starts at -300px, opens toward 0px, overshoots to +sqrt(overshoot).
+    let left_mid = compute_swipe_open_movement(75.0, 300.0, DrawerSwipeDirection::Left);
+    assert!((left_mid.movement_x - (-225.0)).abs() < 1e-6);
+    assert_eq!(left_mid.movement_y, 0.0);
+    assert_eq!(left_mid.open_progress, 0.25);
+    assert_eq!(left_mid.backdrop_progress, 0.75);
+    let left_over = compute_swipe_open_movement(325.0, 300.0, DrawerSwipeDirection::Left);
+    assert!((left_over.movement_x - 5.0).abs() < 1e-6);
+
+    // Right drawer (dismiss = Right): starts at +300px, opens toward 0px, overshoots to -sqrt(overshoot).
+    let right_mid = compute_swipe_open_movement(300.0, 300.0, DrawerSwipeDirection::Right);
+    assert_eq!(right_mid.movement_x, 0.0);
+    assert_eq!(right_mid.movement_y, 0.0);
+    assert_eq!(right_mid.open_progress, 1.0);
+    assert_eq!(right_mid.backdrop_progress, 0.0);
+    let right_over = compute_swipe_open_movement(316.0, 300.0, DrawerSwipeDirection::Right);
+    assert!((right_over.movement_x - (-4.0)).abs() < 1e-6);
+
+    // Negative displacement clamps to 0.0; non-positive closed_offset returns safe closed frame.
+    let neg = compute_swipe_open_movement(-50.0, 200.0, DrawerSwipeDirection::Down);
+    assert_eq!(neg.movement_y, 200.0);
+    assert_eq!(neg.open_progress, 0.0);
+    assert_eq!(neg.backdrop_progress, 1.0);
+
+    let unmeasured = compute_swipe_open_movement(50.0, 0.0, DrawerSwipeDirection::Down);
+    assert_eq!(unmeasured.movement_y, 0.0);
+    assert_eq!(unmeasured.open_progress, 0.0);
+    assert_eq!(unmeasured.backdrop_progress, 1.0);
+}
+
+#[test]
+fn swipe_open_threshold_and_release_evaluation() {
+    assert_eq!(resolve_swipe_open_threshold(Some(320.0)), 160.0);
+    assert_eq!(resolve_swipe_open_threshold(None), 40.0);
+    assert_eq!(resolve_swipe_open_threshold(Some(0.0)), 40.0);
+    assert_eq!(resolve_swipe_open_threshold(Some(-10.0)), 40.0);
+    assert_eq!(resolve_swipe_open_threshold(Some(f64::NAN)), 40.0);
+
+    // Displacement >= 50% commits open.
+    assert!(evaluate_swipe_open_release(true, 160.0, 0.0, Some(320.0), false));
+    // Below 50% and below velocity threshold cancels open.
+    assert!(!evaluate_swipe_open_release(true, 159.0, 0.05, Some(320.0), false));
+    // Quick flick >= 0.1 px/ms commits open even with small displacement.
+    assert!(evaluate_swipe_open_release(true, 12.0, 0.1, Some(320.0), false));
+    // Fallback 40px threshold when popup size is unmeasured.
+    assert!(evaluate_swipe_open_release(true, 40.0, 0.0, None, false));
+    assert!(!evaluate_swipe_open_release(true, 39.0, 0.0, None, false));
+    // Disabled or mismatched direction always rejects.
+    assert!(!evaluate_swipe_open_release(true, 300.0, 1.0, Some(320.0), true));
+    assert!(!evaluate_swipe_open_release(false, 300.0, 1.0, Some(320.0), false));
 }

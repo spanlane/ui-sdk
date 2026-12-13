@@ -8,18 +8,25 @@ use core::{fmt, ops::Deref, time::Duration};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use crate::kernel::PreventableEvent;
+use crate::{
+    foundation::overlay::{
+        FloatingCollisionAvoidance, FloatingPositionMethod, PlacementAlign, PlacementSide,
+    },
+    kernel::PreventableEvent,
+};
 
-pub const TOAST_PARTS: [ToastPart; 9] = [
+pub const TOAST_PARTS: [ToastPart; 11] = [
     ToastPart::Provider,
     ToastPart::Portal,
     ToastPart::Viewport,
+    ToastPart::Positioner,
     ToastPart::Root,
     ToastPart::Content,
     ToastPart::Title,
     ToastPart::Description,
     ToastPart::Action,
     ToastPart::Close,
+    ToastPart::Arrow,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,12 +35,14 @@ pub enum ToastPart {
     Provider,
     Portal,
     Viewport,
+    Positioner,
     Root,
     Content,
     Title,
     Description,
     Action,
     Close,
+    Arrow,
 }
 
 impl ToastPart {
@@ -42,12 +51,14 @@ impl ToastPart {
             Self::Provider => "provider",
             Self::Portal => "portal",
             Self::Viewport => "viewport",
+            Self::Positioner => "positioner",
             Self::Root => "root",
             Self::Content => "content",
             Self::Title => "title",
             Self::Description => "description",
             Self::Action => "action",
             Self::Close => "close",
+            Self::Arrow => "arrow",
         }
     }
 }
@@ -460,5 +471,201 @@ impl Default for ToastConfig {
             swipe_directions: Some(vec![SwipeDirection::Bottom, SwipeDirection::Right]),
             class_names: ToastClassNames::default(),
         }
+    }
+}
+
+/// Optional per-toast or per-positioner floating placement configuration.
+///
+/// Unset (`None`) fields inherit from a lower-precedence config or fall back to
+/// concrete defaults via [`ToastPositionerConfig::resolve_with_override`].
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct ToastPositionerConfig {
+    pub anchor: Option<String>,
+    pub position_method: Option<FloatingPositionMethod>,
+    pub side: Option<PlacementSide>,
+    pub align: Option<PlacementAlign>,
+    pub side_offset: Option<f32>,
+    pub align_offset: Option<f32>,
+    pub collision_boundary: Option<String>,
+    pub collision_padding: Option<f32>,
+    pub arrow_padding: Option<f32>,
+    pub sticky: Option<bool>,
+    pub disable_anchor_tracking: Option<bool>,
+    pub collision_avoidance: Option<FloatingCollisionAvoidance>,
+}
+
+/// Concrete resolved floating positioner configuration after applying
+/// `explicit_prop > toast_config > defaults` precedence.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct ToastPositionerResolved {
+    pub anchor: Option<String>,
+    pub position_method: FloatingPositionMethod,
+    pub side: PlacementSide,
+    pub align: PlacementAlign,
+    pub side_offset: f32,
+    pub align_offset: f32,
+    pub collision_boundary: Option<String>,
+    pub collision_padding: f32,
+    pub arrow_padding: f32,
+    pub sticky: bool,
+    pub disable_anchor_tracking: bool,
+    pub collision_avoidance: FloatingCollisionAvoidance,
+}
+
+impl Default for ToastPositionerResolved {
+    fn default() -> Self {
+        Self {
+            anchor: None,
+            position_method: FloatingPositionMethod::Absolute,
+            side: PlacementSide::Top,
+            align: PlacementAlign::Center,
+            side_offset: 0.0,
+            align_offset: 0.0,
+            collision_boundary: None,
+            collision_padding: 5.0,
+            arrow_padding: 5.0,
+            sticky: false,
+            disable_anchor_tracking: false,
+            collision_avoidance: FloatingCollisionAvoidance::popup(),
+        }
+    }
+}
+
+impl ToastPositionerConfig {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_anchor(mut self, anchor: impl Into<String>) -> Self {
+        self.anchor = Some(anchor.into());
+        self
+    }
+
+    pub const fn with_position_method(mut self, position_method: FloatingPositionMethod) -> Self {
+        self.position_method = Some(position_method);
+        self
+    }
+
+    pub const fn with_side(mut self, side: PlacementSide) -> Self {
+        self.side = Some(side);
+        self
+    }
+
+    pub const fn with_align(mut self, align: PlacementAlign) -> Self {
+        self.align = Some(align);
+        self
+    }
+
+    pub const fn with_side_offset(mut self, side_offset: f32) -> Self {
+        self.side_offset = Some(side_offset);
+        self
+    }
+
+    pub const fn with_align_offset(mut self, align_offset: f32) -> Self {
+        self.align_offset = Some(align_offset);
+        self
+    }
+
+    pub fn with_collision_boundary(mut self, collision_boundary: impl Into<String>) -> Self {
+        self.collision_boundary = Some(collision_boundary.into());
+        self
+    }
+
+    pub const fn with_collision_padding(mut self, collision_padding: f32) -> Self {
+        self.collision_padding = Some(collision_padding);
+        self
+    }
+
+    pub const fn with_arrow_padding(mut self, arrow_padding: f32) -> Self {
+        self.arrow_padding = Some(arrow_padding);
+        self
+    }
+
+    pub const fn with_sticky(mut self, sticky: bool) -> Self {
+        self.sticky = Some(sticky);
+        self
+    }
+
+    pub const fn with_disable_anchor_tracking(mut self, disable_anchor_tracking: bool) -> Self {
+        self.disable_anchor_tracking = Some(disable_anchor_tracking);
+        self
+    }
+
+    pub const fn with_collision_avoidance(
+        mut self,
+        collision_avoidance: FloatingCollisionAvoidance,
+    ) -> Self {
+        self.collision_avoidance = Some(collision_avoidance);
+        self
+    }
+
+    /// Resolves configuration with 3-tier precedence:
+    /// `props_override` > `toast_cfg` > concrete defaults.
+    pub fn resolve_with_override(
+        props_override: &Self,
+        toast_cfg: Option<&Self>,
+    ) -> ToastPositionerResolved {
+        ToastPositionerResolved {
+            anchor: props_override
+                .anchor
+                .clone()
+                .or_else(|| toast_cfg.and_then(|cfg| cfg.anchor.clone())),
+            position_method: props_override
+                .position_method
+                .or_else(|| toast_cfg.and_then(|cfg| cfg.position_method))
+                .unwrap_or(FloatingPositionMethod::Absolute),
+            side: props_override
+                .side
+                .or_else(|| toast_cfg.and_then(|cfg| cfg.side))
+                .unwrap_or(PlacementSide::Top),
+            align: props_override
+                .align
+                .or_else(|| toast_cfg.and_then(|cfg| cfg.align))
+                .unwrap_or(PlacementAlign::Center),
+            side_offset: props_override
+                .side_offset
+                .or_else(|| toast_cfg.and_then(|cfg| cfg.side_offset))
+                .unwrap_or(0.0),
+            align_offset: props_override
+                .align_offset
+                .or_else(|| toast_cfg.and_then(|cfg| cfg.align_offset))
+                .unwrap_or(0.0),
+            collision_boundary: props_override
+                .collision_boundary
+                .clone()
+                .or_else(|| toast_cfg.and_then(|cfg| cfg.collision_boundary.clone())),
+            collision_padding: props_override
+                .collision_padding
+                .or_else(|| toast_cfg.and_then(|cfg| cfg.collision_padding))
+                .unwrap_or(5.0),
+            arrow_padding: props_override
+                .arrow_padding
+                .or_else(|| toast_cfg.and_then(|cfg| cfg.arrow_padding))
+                .unwrap_or(5.0),
+            sticky: props_override
+                .sticky
+                .or_else(|| toast_cfg.and_then(|cfg| cfg.sticky))
+                .unwrap_or(false),
+            disable_anchor_tracking: props_override
+                .disable_anchor_tracking
+                .or_else(|| toast_cfg.and_then(|cfg| cfg.disable_anchor_tracking))
+                .unwrap_or(false),
+            collision_avoidance: props_override
+                .collision_avoidance
+                .or_else(|| toast_cfg.and_then(|cfg| cfg.collision_avoidance))
+                .unwrap_or_else(FloatingCollisionAvoidance::popup),
+        }
+    }
+
+    /// Resolves `self` (as base toast config) with `override_cfg` taking precedence.
+    pub fn resolve_with(&self, override_cfg: &Self) -> ToastPositionerResolved {
+        Self::resolve_with_override(override_cfg, Some(self))
+    }
+
+    /// Resolves `self` directly against defaults.
+    pub fn resolve(&self) -> ToastPositionerResolved {
+        Self::resolve_with_override(self, None)
     }
 }

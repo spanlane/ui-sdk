@@ -10,7 +10,7 @@ use crate::foundation::{
     state::DataState,
 };
 
-use super::types::DrawerStateRequest;
+use super::types::{DrawerStateRequest, DrawerSwipeDirection};
 
 pub const DRAWER_CSS_VAR_NESTED_DRAWERS: &str = "--nested-drawers";
 pub const DRAWER_CSS_VAR_HEIGHT: &str = "--drawer-height";
@@ -1383,5 +1383,113 @@ impl DrawerIndentBackgroundAttributes {
 
     pub const fn data_inactive(&self) -> Option<&'static str> {
         self.data_inactive
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrawerSwipeAreaAttributes {
+    pub(crate) id: String,
+    pub(crate) role: &'static str,
+    pub(crate) aria_hidden: &'static str,
+    pub(crate) data_open: Option<&'static str>,
+    pub(crate) data_closed: Option<&'static str>,
+    pub(crate) data_swiping: Option<&'static str>,
+    pub(crate) data_swipe_direction: &'static str,
+    pub(crate) data_disabled: Option<&'static str>,
+    pub(crate) touch_action: &'static str,
+    pub(crate) pointer_events_none: bool,
+}
+
+impl DrawerSwipeAreaAttributes {
+    pub fn new(
+        id: impl Into<String>,
+        open: bool,
+        swipe_direction: DrawerSwipeDirection,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            role: "presentation",
+            aria_hidden: "true",
+            data_open: data_presence_attr(open),
+            data_closed: data_presence_attr(!open),
+            data_swiping: None,
+            data_swipe_direction: swipe_direction.swipe_direction_str(),
+            data_disabled: None,
+            touch_action: swipe_direction.touch_action_str(),
+            pointer_events_none: open,
+        }
+    }
+
+    const fn sync_pointer_events(&mut self) {
+        let open = self.data_open.is_some();
+        let swiping = self.data_swiping.is_some();
+        let disabled = self.data_disabled.is_some();
+        let enabled = !disabled && (!open || swiping);
+        self.pointer_events_none = !enabled;
+    }
+
+    pub const fn with_swiping(mut self, swiping: bool) -> Self {
+        self.data_swiping = data_presence_attr(swiping);
+        self.sync_pointer_events();
+        self
+    }
+
+    pub const fn with_disabled(mut self, disabled: bool) -> Self {
+        self.data_disabled = data_disabled_attr(disabled);
+        self.sync_pointer_events();
+        self
+    }
+
+    pub const fn with_pointer_events_none(mut self, pointer_events_none: bool) -> Self {
+        self.pointer_events_none = pointer_events_none;
+        self
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub const fn role(&self) -> &'static str {
+        self.role
+    }
+
+    pub const fn aria_hidden(&self) -> &'static str {
+        self.aria_hidden
+    }
+
+    pub const fn data_open(&self) -> Option<&'static str> {
+        self.data_open
+    }
+
+    pub const fn data_closed(&self) -> Option<&'static str> {
+        self.data_closed
+    }
+
+    pub const fn data_swiping(&self) -> Option<&'static str> {
+        self.data_swiping
+    }
+
+    pub const fn data_swipe_direction(&self) -> &'static str {
+        self.data_swipe_direction
+    }
+
+    pub const fn data_disabled(&self) -> Option<&'static str> {
+        self.data_disabled
+    }
+
+    pub const fn touch_action(&self) -> &'static str {
+        self.touch_action
+    }
+
+    pub const fn pointer_events_none(&self) -> bool {
+        self.pointer_events_none
+    }
+
+    pub const fn is_disabled(&self) -> bool {
+        self.data_disabled.is_some()
+    }
+
+    pub const fn is_enabled(&self) -> bool {
+        !self.pointer_events_none
     }
 }

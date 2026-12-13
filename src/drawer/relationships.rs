@@ -16,6 +16,7 @@ pub struct DrawerRelationships {
     description_id: String,
     close_id: String,
     handle_id: String,
+    swipe_area_id: String,
     swipe_handle_id: String,
     indent_id: String,
     indent_background_id: String,
@@ -38,6 +39,7 @@ impl DrawerRelationships {
             description_id: scope.qualify("description"),
             close_id: scope.qualify("close"),
             handle_id: scope.qualify("handle"),
+            swipe_area_id: scope.qualify("swipe-area"),
             swipe_handle_id: scope.qualify("swipe-handle"),
             indent_id: scope.qualify("indent"),
             indent_background_id: scope.qualify("indent-background"),
@@ -82,6 +84,15 @@ impl DrawerRelationships {
 
     pub fn set_outlet_id(&mut self, outlet_id: impl Into<String>) {
         self.outlet_id = outlet_id.into();
+    }
+
+    pub fn with_swipe_area_id(mut self, swipe_area_id: impl Into<String>) -> Self {
+        self.swipe_area_id = swipe_area_id.into();
+        self
+    }
+
+    pub fn set_swipe_area_id(&mut self, swipe_area_id: impl Into<String>) {
+        self.swipe_area_id = swipe_area_id.into();
     }
 
     pub fn scope(&self) -> &ScopeHandle {
@@ -130,6 +141,10 @@ impl DrawerRelationships {
 
     pub fn handle_id(&self) -> &str {
         &self.handle_id
+    }
+
+    pub fn swipe_area_id(&self) -> &str {
+        &self.swipe_area_id
     }
 
     pub fn swipe_handle_id(&self) -> &str {

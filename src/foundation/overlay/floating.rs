@@ -480,11 +480,23 @@ pub struct FloatingArrowPosition {
     x: Option<f32>,
     y: Option<f32>,
     hidden: bool,
+    #[cfg_attr(feature = "serde", serde(default))]
+    uncentered: bool,
 }
 
 impl FloatingArrowPosition {
     pub const fn new(x: Option<f32>, y: Option<f32>, hidden: bool) -> Self {
-        Self { x, y, hidden }
+        Self {
+            x,
+            y,
+            hidden,
+            uncentered: false,
+        }
+    }
+
+    pub const fn with_uncentered(mut self, uncentered: bool) -> Self {
+        self.uncentered = uncentered;
+        self
     }
 
     pub const fn x(&self) -> Option<f32> {
@@ -497,6 +509,10 @@ impl FloatingArrowPosition {
 
     pub const fn hidden(&self) -> bool {
         self.hidden
+    }
+
+    pub const fn uncentered(&self) -> bool {
+        self.uncentered
     }
 }
 
@@ -1440,6 +1456,7 @@ pub fn arrow_position(
                 && center_x >= margin
                 && center_x <= content.width() - margin;
             FloatingArrowPosition::new(can_center.then_some(center_x), None, !can_center)
+                .with_uncentered(!can_center)
         }
         PlacementSide::Right | PlacementSide::Left => {
             let center_y = anchor.center_y() - y;
@@ -1447,6 +1464,7 @@ pub fn arrow_position(
                 && center_y >= margin
                 && center_y <= content.height() - margin;
             FloatingArrowPosition::new(None, can_center.then_some(center_y), !can_center)
+                .with_uncentered(!can_center)
         }
         PlacementSide::InlineStart | PlacementSide::InlineEnd => unreachable!(),
     }
@@ -2063,5 +2081,44 @@ mod tests {
             ),
             "50px -8px"
         );
+    }
+
+    #[test]
+    fn floating_arrow_position_uncentered_defaults_round_trips_and_tracks_clamping() {
+        let default_arrow = FloatingArrowPosition::default();
+        assert!(!default_arrow.uncentered());
+
+        let created = FloatingArrowPosition::new(Some(12.0), None, false);
+        assert!(!created.uncentered());
+        assert!(created.with_uncentered(true).uncentered());
+        assert!(!created.with_uncentered(true).with_uncentered(false).uncentered());
+
+        let anchor = Rect::new(100.0, 100.0, 40.0, 20.0);
+        let content = Size::new(120.0, 40.0);
+
+        // Centered horizontally over anchor: center_x = 120 - 60 = 60, within [5, 115]
+        let centered_top = arrow_position(PlacementSide::Top, anchor, content, 60.0, 50.0, 5.0);
+        assert_eq!(centered_top.x(), Some(60.0));
+        assert!(!centered_top.hidden());
+        assert!(!centered_top.uncentered());
+
+        // Shifted far so anchor center falls outside [5, 115] -> uncentered
+        let clamped_top = arrow_position(PlacementSide::Top, anchor, content, 118.0, 50.0, 5.0);
+        assert_eq!(clamped_top.x(), None);
+        assert!(clamped_top.hidden());
+        assert!(clamped_top.uncentered());
+
+        // Vertical axis: centered vs clamped
+        let centered_right =
+            arrow_position(PlacementSide::Right, anchor, content, 150.0, 90.0, 5.0);
+        assert_eq!(centered_right.y(), Some(20.0));
+        assert!(!centered_right.hidden());
+        assert!(!centered_right.uncentered());
+
+        let clamped_right =
+            arrow_position(PlacementSide::Right, anchor, content, 150.0, 108.0, 5.0);
+        assert_eq!(clamped_right.y(), None);
+        assert!(clamped_right.hidden());
+        assert!(clamped_right.uncentered());
     }
 }

@@ -20,8 +20,8 @@ use super::{
         DrawerDescriptionAttributes, DrawerHandleAttributes, DrawerIndentAttributes,
         DrawerIndentBackgroundAttributes, DrawerOutletAttributes, DrawerOverlayAttributes,
         DrawerPopupAttributes, DrawerPortalAttributes, DrawerRootAttributes,
-        DrawerSwipeHandleAttributes, DrawerTitleAttributes, DrawerTriggerAttributes,
-        DrawerViewportAttributes,
+        DrawerSwipeAreaAttributes, DrawerSwipeHandleAttributes, DrawerTitleAttributes,
+        DrawerTriggerAttributes, DrawerViewportAttributes,
     },
     relationships::DrawerRelationships,
     types::{
@@ -41,6 +41,95 @@ pub const SNAP_VELOCITY_MULTIPLIER: f64 = 300.0;
 pub const MAX_SNAP_VELOCITY: f64 = 4.0;
 pub const AXIS_LOCK_SLOP: f64 = 6.0;
 pub const AXIS_LOCK_BIAS: f64 = 2.0;
+
+pub const DEFAULT_SWIPE_OPEN_RATIO: f64 = 0.5;
+pub const MIN_SWIPE_START_DISTANCE: f64 = 1.0;
+pub const SWIPE_OPEN_VELOCITY_THRESHOLD: f64 = 0.1;
+pub const FALLBACK_SWIPE_OPEN_THRESHOLD: f64 = 40.0;
+
+/// Pure per-frame movement and progress output for an edge swipe-open gesture.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SwipeOpenFrame {
+    pub movement_x: f64,
+    pub movement_y: f64,
+    pub open_progress: f64,
+    pub backdrop_progress: f64,
+}
+
+/// Resolves the pixel displacement threshold required to commit a swipe-open
+/// gesture, defaulting to [`FALLBACK_SWIPE_OPEN_THRESHOLD`] when the popup
+/// axis size is unmeasured or non-positive.
+pub fn resolve_swipe_open_threshold(popup_axis_size: Option<f64>) -> f64 {
+    popup_axis_size
+        .filter(|size| size.is_finite() && *size > 0.0)
+        .map(|size| size * DEFAULT_SWIPE_OPEN_RATIO)
+        .unwrap_or(FALLBACK_SWIPE_OPEN_THRESHOLD)
+}
+
+/// Computes live swipe-open popup movement and progress metrics along the
+/// drawer's dismiss axis, applying square-root damping once `displacement`
+/// overshoots `closed_offset`.
+pub fn compute_swipe_open_movement(
+    displacement: f64,
+    closed_offset: f64,
+    dismiss_direction: DrawerSwipeDirection,
+) -> SwipeOpenFrame {
+    if !displacement.is_finite() || !closed_offset.is_finite() || closed_offset <= 0.0 {
+        return SwipeOpenFrame {
+            movement_x: 0.0,
+            movement_y: 0.0,
+            open_progress: 0.0,
+            backdrop_progress: 1.0,
+        };
+    }
+
+    let clamped = displacement.max(0.0);
+    let damped = if clamped > closed_offset {
+        closed_offset + sqrt_f64(clamped - closed_offset)
+    } else {
+        clamped
+    };
+    let remaining = closed_offset - damped;
+    let sign = dismiss_direction.dismiss_sign();
+    let movement = if remaining == 0.0 {
+        0.0
+    } else {
+        remaining * sign
+    };
+    let (movement_x, movement_y) = if dismiss_direction.is_horizontal() {
+        (movement, 0.0)
+    } else {
+        (0.0, movement)
+    };
+    let open_progress = (clamped / closed_offset).clamp(0.0, 1.0);
+    let backdrop_progress = (1.0 - open_progress).clamp(0.0, 1.0);
+
+    SwipeOpenFrame {
+        movement_x,
+        movement_y,
+        open_progress,
+        backdrop_progress,
+    }
+}
+
+/// Evaluates whether releasing a swipe-open gesture should commit the drawer open.
+pub fn evaluate_swipe_open_release(
+    direction_matches: bool,
+    displacement: f64,
+    release_velocity: f64,
+    popup_axis_size: Option<f64>,
+    disabled: bool,
+) -> bool {
+    if disabled || !direction_matches {
+        return false;
+    }
+    let threshold = resolve_swipe_open_threshold(popup_axis_size);
+    let displacement_ok = displacement.is_finite() && displacement >= threshold;
+    let velocity_ok =
+        release_velocity.is_finite() && release_velocity >= SWIPE_OPEN_VELOCITY_THRESHOLD;
+    displacement_ok || velocity_ok
+}
 
 const VELOCITY_TRACKER_CAPACITY: usize = 20;
 const DEFAULT_VELOCITY_HORIZON_MS: f64 = 70.0;
@@ -2101,6 +2190,21 @@ impl DrawerState {
         .with_snap_points(self.has_snap_points())
         .with_snap_point(self.active_snap_point.map(|point| point.id()))
         .with_nested_drawers(self.nested_open_count())
+    }
+
+    pub fn swipe_area(
+        &self,
+        swipe_direction: DrawerSwipeDirection,
+        swiping: bool,
+        disabled: bool,
+    ) -> DrawerSwipeAreaAttributes {
+        DrawerSwipeAreaAttributes::new(
+            self.relationships.swipe_area_id().to_owned(),
+            self.open,
+            swipe_direction,
+        )
+        .with_swiping(swiping)
+        .with_disabled(disabled)
     }
 
     pub fn swipe_handle(&self, interactive: bool) -> DrawerSwipeHandleAttributes {

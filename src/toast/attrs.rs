@@ -1,9 +1,12 @@
 use alloc::{format, string::String, vec::Vec};
 
-use crate::foundation::shared::{data_presence_attr, format_compact_f64};
+use crate::foundation::{
+    overlay::{FloatingArrowPosition, PlacementAlign, PlacementSide},
+    shared::{data_presence_attr, format_compact_f64},
+};
 
 use super::{
-    layout::{TOAST_CSS_VAR_FRONTMOST_HEIGHT, ToastRootStyleVars},
+    layout::{TOAST_CSS_VAR_FRONTMOST_HEIGHT, TOAST_CSS_VAR_INDEX, ToastRootStyleVars},
     types::{
         SwipeDirection, ToastConfig, ToastPosition, ToastPriority, ToastTransitionStatus, ToastType,
     },
@@ -272,5 +275,121 @@ impl ToastCloseAttrs {
             aria_hidden: (!expanded && !has_focus).then_some("true"),
             data_type: toast_type.as_str(),
         }
+    }
+}
+
+/// Input parameters for constructing [`ToastPositionerAttrs`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToastPositionerAttrsInput {
+    pub side: PlacementSide,
+    pub align: PlacementAlign,
+    pub anchor_hidden: bool,
+    pub toast_index: usize,
+    pub transition_status: ToastTransitionStatus,
+    pub floating_style: Option<String>,
+}
+
+impl Default for ToastPositionerAttrsInput {
+    fn default() -> Self {
+        Self {
+            side: PlacementSide::Top,
+            align: PlacementAlign::Center,
+            anchor_hidden: false,
+            toast_index: 0,
+            transition_status: ToastTransitionStatus::Active,
+            floating_style: None,
+        }
+    }
+}
+
+/// Pure attribute publisher for an anchored `ToastPositioner` element.
+///
+/// Omits `data-starting-style`, `data-ending-style`, `data-open`, and
+/// `data-closed` while suppressing transitions during `Starting`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToastPositionerAttrs {
+    pub role: &'static str,
+    pub data_side: &'static str,
+    pub data_align: &'static str,
+    pub data_anchor_hidden: Option<&'static str>,
+    pub toast_index: usize,
+    pub is_starting: bool,
+    pub style: String,
+}
+
+impl ToastPositionerAttrs {
+    pub fn from_input(input: &ToastPositionerAttrsInput) -> Self {
+        let is_starting = input.transition_status == ToastTransitionStatus::Starting;
+        let mut parts = Vec::with_capacity(3);
+        if let Some(floating) = input
+            .floating_style
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if floating.ends_with(';') {
+                parts.push(String::from(floating));
+            } else {
+                parts.push(format!("{floating};"));
+            }
+        }
+        parts.push(format!("{TOAST_CSS_VAR_INDEX}: {};", input.toast_index));
+        if is_starting {
+            parts.push(String::from("transition: none;"));
+        }
+
+        Self {
+            role: "presentation",
+            data_side: input.side.as_str(),
+            data_align: input.align.as_str(),
+            data_anchor_hidden: data_presence_attr(input.anchor_hidden),
+            toast_index: input.toast_index,
+            is_starting,
+            style: parts.join(" "),
+        }
+    }
+}
+
+/// Pure attribute publisher for an anchored `ToastArrow` element.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToastArrowAttrs {
+    pub aria_hidden: &'static str,
+    pub data_side: &'static str,
+    pub data_align: &'static str,
+    pub data_uncentered: Option<&'static str>,
+    pub style: String,
+}
+
+impl ToastArrowAttrs {
+    pub fn new(
+        side: PlacementSide,
+        align: PlacementAlign,
+        x: Option<f32>,
+        y: Option<f32>,
+        uncentered: bool,
+    ) -> Self {
+        let mut parts = Vec::with_capacity(3);
+        parts.push(String::from("position: absolute;"));
+        if let Some(x) = x.filter(|v| v.is_finite()) {
+            parts.push(format!("left: {}px;", format_compact_f64(f64::from(x))));
+        }
+        if let Some(y) = y.filter(|v| v.is_finite()) {
+            parts.push(format!("top: {}px;", format_compact_f64(f64::from(y))));
+        }
+        Self {
+            aria_hidden: "true",
+            data_side: side.as_str(),
+            data_align: align.as_str(),
+            data_uncentered: data_presence_attr(uncentered),
+            style: parts.join(" "),
+        }
+    }
+
+    pub fn from_arrow_position(
+        side: PlacementSide,
+        align: PlacementAlign,
+        arrow: FloatingArrowPosition,
+    ) -> Self {
+        Self::new(side, align, arrow.x(), arrow.y(), arrow.uncentered())
     }
 }
