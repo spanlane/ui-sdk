@@ -478,18 +478,13 @@ impl NavigationMenuDef {
         let trigger_id =
             trigger_id_override.unwrap_or_else(|| self.relationships.trigger_id(value));
         let exiting = !open && mounted;
-        let base_style = if exiting {
-            if inline_mode && self.is_root_menu {
-                append_inline_style(
-                    Some("position: absolute; top: 0; left: 0; pointer-events: none;"),
-                    user_style.unwrap_or_default(),
-                )
-            } else {
-                append_inline_style(
-                    Some("position: absolute; top: 0; left: 0;"),
-                    user_style.unwrap_or_default(),
-                )
-            }
+        let base_style = if exiting && !inline_mode {
+            append_inline_style(
+                Some("position: absolute; top: 0; left: 0; pointer-events: none;"),
+                user_style.unwrap_or_default(),
+            )
+        } else if exiting && inline_mode {
+            append_inline_style(user_style, "pointer-events: none;")
         } else if inline_mode && !open && self.is_root_menu {
             append_inline_style(user_style, "pointer-events: none;")
         } else {
@@ -1506,6 +1501,7 @@ impl NavigationMenuPopupSizingState {
     /// Resets sizing and re-entry state when the popup fully unmounts.
     pub fn on_unmount(&mut self) {
         self.auto_size_reset_gen = self.auto_size_reset_gen.saturating_add(1);
+        self.last_measured_size = None;
         self.popup_size = NavigationMenuPopupSizeMode::Auto;
         self.positioner_size = None;
         self.reopened_from_exit = false;

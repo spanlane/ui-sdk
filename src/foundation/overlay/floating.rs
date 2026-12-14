@@ -436,6 +436,13 @@ impl FloatingReadiness {
         "position: fixed; left: 0px; top: 0px; min-width: max-content; width: max-content; visibility: hidden; pointer-events: none;"
     }
 
+    /// Adaptive-origin unpositioned CSS style hiding the element during initial measurement
+    /// without `min-width: max-content` or `width: max-content`, and with explicit opposite
+    /// inset resets so style-property preservation runtimes do not retain stale constraints.
+    pub const fn unpositioned_style_adaptive() -> &'static str {
+        "position: fixed; left: 0px; right: auto; top: 0px; bottom: auto; visibility: hidden; pointer-events: none;"
+    }
+
     /// Returns standard position style given readiness and placement.
     pub fn position_style(&self, placement: Option<&FloatingPlacement>) -> String {
         match (self, placement) {
@@ -451,15 +458,35 @@ impl FloatingReadiness {
                         )
                     }
                     FloatingPositionStyleMode::InsetAdaptiveOrigin { side_x, side_y } => {
+                        let inset_x = match side_x {
+                            FloatingInsetSideX::Left => {
+                                format!("left: {}px; right: auto;", p.inset_x())
+                            }
+                            FloatingInsetSideX::Right => {
+                                format!("right: {}px; left: auto;", p.inset_x())
+                            }
+                        };
+                        let inset_y = match side_y {
+                            FloatingInsetSideY::Top => {
+                                format!("top: {}px; bottom: auto;", p.inset_y())
+                            }
+                            FloatingInsetSideY::Bottom => {
+                                format!("bottom: {}px; top: auto;", p.inset_y())
+                            }
+                        };
                         format!(
-                            "position: {pos}; {}: {}px; {}: {}px; visibility: visible; pointer-events: auto;",
-                            side_x.as_str(),
-                            p.inset_x(),
-                            side_y.as_str(),
-                            p.inset_y()
+                            "position: {pos}; {inset_x} {inset_y} visibility: visible; pointer-events: auto;"
                         )
                     }
                 }
+            }
+            (Self::Measuring, Some(p))
+                if matches!(
+                    p.style_mode(),
+                    FloatingPositionStyleMode::InsetAdaptiveOrigin { .. }
+                ) =>
+            {
+                Self::unpositioned_style_adaptive().to_string()
             }
             _ => Self::unpositioned_style().to_string(),
         }
@@ -471,6 +498,14 @@ impl FloatingReadiness {
             .map(|v| format!(" z-index: {v};"))
             .unwrap_or_default();
         format!("{}{}", Self::unpositioned_style(), z)
+    }
+
+    /// Adaptive-origin outer wrapper style during measurement before coordinates are locked.
+    pub fn wrapper_measuring_style_adaptive(z_index: Option<&str>) -> String {
+        let z = z_index
+            .map(|v| format!(" z-index: {v};"))
+            .unwrap_or_default();
+        format!("{}{}", Self::unpositioned_style_adaptive(), z)
     }
 }
 
@@ -621,7 +656,12 @@ impl FloatingPlacement {
         } else {
             ""
         };
-        let min_w = if base.contains("min-width: max-content;") {
+        let min_w = if base.contains("min-width: max-content;")
+            || matches!(
+                self.style_mode(),
+                FloatingPositionStyleMode::InsetAdaptiveOrigin { .. }
+            )
+        {
             ""
         } else {
             " min-width: max-content;"
@@ -1887,7 +1927,7 @@ mod tests {
         .with_inset_coords(ix, iy);
         let bottom_style = FloatingReadiness::Ready.position_style(Some(&bottom_placement));
         assert!(bottom_style.contains("position: absolute;"));
-        assert!(bottom_style.contains("left: 120px; top: 240px;"));
+        assert!(bottom_style.contains("left: 120px; right: auto; top: 240px; bottom: auto;"));
         assert!(!bottom_style.contains("transform: translate"));
 
         // Right -> left + top, no transform: translate
@@ -1910,7 +1950,7 @@ mod tests {
         .with_style_mode(mode)
         .with_inset_coords(ix, iy);
         let right_style = FloatingReadiness::Ready.position_style(Some(&right_placement));
-        assert!(right_style.contains("left: 120px; top: 240px;"));
+        assert!(right_style.contains("left: 120px; right: auto; top: 240px; bottom: auto;"));
         assert!(!right_style.contains("transform: translate"));
 
         // Top -> left + bottom (= 800 - (240 + 100) = 460), no transform: translate
@@ -1933,7 +1973,7 @@ mod tests {
         .with_style_mode(mode)
         .with_inset_coords(ix, iy);
         let top_style = FloatingReadiness::Ready.position_style(Some(&top_placement));
-        assert!(top_style.contains("left: 120px; bottom: 460px;"));
+        assert!(top_style.contains("left: 120px; right: auto; bottom: 460px; top: auto;"));
         assert!(!top_style.contains("transform: translate"));
 
         // Left -> right (= 1000 - (120 + 200) = 680) + top, no transform: translate
@@ -1956,7 +1996,7 @@ mod tests {
         .with_style_mode(mode)
         .with_inset_coords(ix, iy);
         let left_style = FloatingReadiness::Ready.position_style(Some(&left_placement));
-        assert!(left_style.contains("right: 680px; top: 240px;"));
+        assert!(left_style.contains("right: 680px; left: auto; top: 240px; bottom: auto;"));
         assert!(!left_style.contains("transform: translate"));
     }
 
@@ -2120,5 +2160,63 @@ mod tests {
         assert_eq!(clamped_right.y(), None);
         assert!(clamped_right.hidden());
         assert!(clamped_right.uncentered());
+    }
+
+    #[test]
+    fn wrapper_style_omits_min_width_max_content_only_for_inset_adaptive_origin() {
+        let base_placement = FloatingLayer::new(PlacementSide::Bottom)
+            .with_align(PlacementAlign::Start)
+            .with_available_space(Size::new(640.0, 480.0))
+            .position(Rect::new(20.0, 40.0, 80.0, 32.0), Size::new(200.0, 120.0));
+
+        // TransformTranslate (Ready) preserves min-width: max-content;.
+        let translate_ready = base_placement.wrapper_style(FloatingReadiness::Ready, Some("50"));
+        assert!(translate_ready.contains("transform: translate("));
+        assert!(translate_ready.contains("min-width: max-content;"));
+
+        // TransformTranslate (Measuring) preserves min-width: max-content; and width: max-content;.
+        let translate_measuring =
+            base_placement.wrapper_style(FloatingReadiness::Measuring, Some("50"));
+        assert!(translate_measuring.contains("min-width: max-content;"));
+        assert!(translate_measuring.contains("width: max-content;"));
+
+        // InsetAdaptiveOrigin (Ready, Left/Top) emits opposite auto resets and omits max-content sizing.
+        let inset_placement = base_placement
+            .clone()
+            .with_style_mode(FloatingPositionStyleMode::InsetAdaptiveOrigin {
+                side_x: FloatingInsetSideX::Left,
+                side_y: FloatingInsetSideY::Top,
+            })
+            .with_inset_coords(20.0, 72.0);
+        let inset_ready = inset_placement.wrapper_style(FloatingReadiness::Ready, Some("50"));
+        assert!(inset_ready.contains("left: 20px; right: auto;"));
+        assert!(inset_ready.contains("top: 72px; bottom: auto;"));
+        assert!(!inset_ready.contains("min-width: max-content;"));
+        assert!(!inset_ready.contains("width: max-content;"));
+
+        // InsetAdaptiveOrigin (Ready, Right/Bottom flip) emits left: auto; and top: auto;.
+        let flipped_placement = base_placement
+            .with_style_mode(FloatingPositionStyleMode::InsetAdaptiveOrigin {
+                side_x: FloatingInsetSideX::Right,
+                side_y: FloatingInsetSideY::Bottom,
+            })
+            .with_inset_coords(30.0, 44.0);
+        let flipped_ready = flipped_placement.wrapper_style(FloatingReadiness::Ready, Some("50"));
+        assert!(flipped_ready.contains("right: 30px; left: auto;"));
+        assert!(flipped_ready.contains("bottom: 44px; top: auto;"));
+        assert!(!flipped_ready.contains("min-width: max-content;"));
+        assert!(!flipped_ready.contains("width: max-content;"));
+
+        // InsetAdaptiveOrigin (Measuring) uses unpositioned_style_adaptive() with no max-content sizing.
+        let inset_measuring =
+            inset_placement.wrapper_style(FloatingReadiness::Measuring, Some("50"));
+        assert!(inset_measuring.contains("left: 0px; right: auto;"));
+        assert!(inset_measuring.contains("top: 0px; bottom: auto;"));
+        assert!(!inset_measuring.contains("min-width: max-content;"));
+        assert!(!inset_measuring.contains("width: max-content;"));
+        assert_eq!(
+            inset_measuring,
+            FloatingReadiness::wrapper_measuring_style_adaptive(Some("50"))
+        );
     }
 }

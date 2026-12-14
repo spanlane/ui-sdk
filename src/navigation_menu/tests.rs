@@ -853,9 +853,40 @@ fn popup_sizing_state_handles_two_frame_transitions_freeze_and_reentry() {
 
     // Unmount resets everything.
     sizing.on_unmount();
+    assert_eq!(sizing.last_measured_size(), None);
     assert_eq!(sizing.popup_size(), NavigationMenuPopupSizeMode::Auto);
     assert_eq!(sizing.positioner_size(), None);
     assert!(!sizing.reopened_from_exit());
+}
+
+#[test]
+fn popup_sizing_state_unmount_clears_last_measured_size_for_fresh_reopen() {
+    let mut sizing = NavigationMenuPopupSizingState::new();
+    let size_a = NavigationMenuPopupSize::new(590.0, 266.0);
+    let size_b = NavigationMenuPopupSize::new(200.0, 120.0);
+
+    // Open item A (590x266) and commit target size.
+    let gen1 = sizing.begin_open_or_switch(None, size_a, false);
+    assert!(sizing.commit_target_size(size_a, gen1));
+    assert_eq!(sizing.last_measured_size(), Some(size_a));
+    assert_eq!(sizing.positioner_size(), Some(size_a));
+
+    // Controlled close freezes at A, then full unmount clears all sizing memory.
+    assert_eq!(sizing.freeze_for_controlled_close(), Some(size_a));
+    sizing.on_unmount();
+    assert_eq!(sizing.last_measured_size(), None);
+    assert_eq!(sizing.popup_size(), NavigationMenuPopupSizeMode::Auto);
+    assert_eq!(sizing.positioner_size(), None);
+    assert!(!sizing.reopened_from_exit());
+
+    // Fresh reopen of item B (200x120) must NOT animate from A's stale size.
+    let _gen2 = sizing.begin_open_or_switch(None, size_b, false);
+    assert_eq!(
+        sizing.popup_size(),
+        NavigationMenuPopupSizeMode::Fixed(size_b)
+    );
+    assert_eq!(sizing.positioner_size(), Some(size_b));
+    assert_eq!(sizing.last_measured_size(), Some(size_b));
 }
 
 #[test]
@@ -931,6 +962,7 @@ fn boolean_data_attributes_serialize_strictly_as_presence_only() {
     assert_eq!(open_content.data_ending_style(), None);
     assert_eq!(open_content.data_activation_direction(), Some("right"));
     assert!(!open_content.is_inert());
+    assert!(!open_content.style().contains("pointer-events: none;"));
 
     let exiting_content = def.content_attributes_with_transition(
         "guides",
@@ -950,7 +982,11 @@ fn boolean_data_attributes_serialize_strictly_as_presence_only() {
     assert_eq!(exiting_content.data_starting_style(), None);
     assert_eq!(exiting_content.data_ending_style(), Some(""));
     assert!(exiting_content.is_inert());
-    assert!(exiting_content.style().contains("position: absolute; top: 0; left: 0;"));
+    assert!(
+        exiting_content
+            .style()
+            .contains("position: absolute; top: 0; left: 0; pointer-events: none;")
+    );
 
     // Positioner: data-open/data-closed, data-anchor-hidden, data-instant.
     let pos_open = def.positioner_attributes(
@@ -1062,4 +1098,91 @@ fn boolean_data_attributes_serialize_strictly_as_presence_only() {
     assert_eq!(backdrop.data_starting_style(), None);
     assert_eq!(backdrop.data_ending_style(), Some(""));
     assert!(backdrop.style().contains("user-select: none;"));
+}
+
+#[test]
+fn exiting_positioned_content_disables_pointer_events_while_active_does_not() {
+    let scope = ScopeHandle::root("navigation-menu").child("pointer-events");
+    let def = NavigationMenuDef::new(scope).with_value("docs");
+
+    let active = def.content_attributes_with_transition(
+        "docs",
+        true,
+        true,
+        false,
+        NavigationMenuTransitionStatus::Idle,
+        None,
+        None,
+        false,
+        None,
+        None,
+        Some("z-index: 2;"),
+    );
+    assert_eq!(active.style(), "z-index: 2;");
+    assert!(!active.style().contains("pointer-events: none;"));
+
+    let exiting = def.content_attributes_with_transition(
+        "guides",
+        false,
+        true,
+        false,
+        NavigationMenuTransitionStatus::Ending,
+        Some(NavigationMenuActivationDirection::Right),
+        None,
+        false,
+        None,
+        None,
+        Some("z-index: 1;"),
+    );
+    assert!(
+        exiting
+            .style()
+            .contains("position: absolute; top: 0; left: 0; pointer-events: none;")
+    );
+    assert!(exiting.style().contains("z-index: 1;"));
+}
+
+#[test]
+fn exiting_inline_content_omits_absolute_positioning_while_positioned_exiting_keeps_it() {
+    let scope = ScopeHandle::root("navigation-menu").child("inline-exit");
+    let def = NavigationMenuDef::new(scope).with_value("docs");
+
+    let inline_exiting = def.content_attributes_with_transition(
+        "guides",
+        false,
+        true,
+        false,
+        NavigationMenuTransitionStatus::Ending,
+        Some(NavigationMenuActivationDirection::Right),
+        None,
+        true,
+        None,
+        None,
+        Some("z-index: 1;"),
+    );
+    assert!(inline_exiting.style().contains("pointer-events: none;"));
+    assert!(inline_exiting.style().contains("z-index: 1;"));
+    assert!(!inline_exiting.style().contains("position: absolute;"));
+    assert!(!inline_exiting.style().contains("top: 0;"));
+    assert!(!inline_exiting.style().contains("left: 0;"));
+
+    let positioned_exiting = def.content_attributes_with_transition(
+        "guides",
+        false,
+        true,
+        false,
+        NavigationMenuTransitionStatus::Ending,
+        Some(NavigationMenuActivationDirection::Right),
+        None,
+        false,
+        None,
+        None,
+        Some("z-index: 1;"),
+    );
+    assert!(
+        positioned_exiting
+            .style()
+            .contains("position: absolute; top: 0; left: 0; pointer-events: none;")
+    );
+    assert!(positioned_exiting.style().contains("z-index: 1;"));
 }
